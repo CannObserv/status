@@ -395,6 +395,7 @@ class TestTheOldKeyNeverRidesInArgv:
 
         assert "@file|-" in help_text
         assert "never the key itself" in help_text
+        assert "piped, it needs --yes" in help_text
 
     async def test_main_sends_the_file_s_key_to_the_old_key_probe(
         self, factory, capsys, live_session, live_tenant, tmp_path, monkeypatch

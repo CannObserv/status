@@ -65,12 +65,14 @@ reported rather than passed over.
 (#163)::
 
     rotate_key.py … --verify <base-url> --verify-old @/path/to/old.key
-    rotate_key.py … --verify <base-url> --verify-old - < /path/to/old.key
+    rotate_key.py … --yes --verify <base-url> --verify-old - < /path/to/old.key
 
 A command line is kept in shell history, in ``ps`` while it runs and, since
 #161, in the agent telemetry store for 90 days; a key revoked by the time
 anyone reads it is what the flag proves, not something to assume. A raw key
 passed there is refused, before any other check, naming these two forms.
+A piped stdin needs ``--yes``: it holds the key, so there is no terminal to
+confirm at. At a terminal, ``-`` prompts for the key without echo.
 """
 
 import argparse
@@ -202,8 +204,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="@FILE|-",
         help=(
             "where to read the raw key being revoked, so its 401 can be proven too: @FILE, or - "
-            "for stdin (prompted without echo at a terminal). The script never held it, only its "
-            "hash. Never the key itself: a command line outlives the run"
+            "for stdin (prompted without echo at a terminal; piped, it needs --yes). The script "
+            "never held it, only its hash. Never the key itself: a command line outlives the run"
         ),
     )
     return parser

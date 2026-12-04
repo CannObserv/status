@@ -300,6 +300,35 @@ class TestTheOldKeyNeverRidesInArgv:
         assert "--verify-old @<key-file>" in err
         assert value not in err
 
+    def test_the_key_itself_behind_an_at_sign_is_refused_unechoed(self, capsys):
+        """``@<key-file>`` misread as ``@<key>``: still the key in argv, and
+        the missing-file message would have printed it back (CR 2)."""
+        value = _old_key()
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{value}"])
+
+        err = capsys.readouterr().err
+        assert refused.value.code == REFUSED
+        assert "never takes the key itself" in err
+        assert value not in err
+
+    def test_a_key_file_named_like_a_key_is_still_read(self, tmp_path, monkeypatch):
+        """Only a value that is no file reads as the key itself."""
+        old = _old_key()
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "csk_old.key").write_text(old)
+
+        args = parse_args([*VERIFY_OLD_ARGV, "--verify-old", "@csk_old.key"])
+
+        assert args.verify_old == old
+
+    def test_an_at_sign_naming_no_file_is_refused_plainly(self, capsys):
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "@"])
+
+        assert refused.value.code == REFUSED
+        assert "--verify-old @ names no file" in capsys.readouterr().err
+
     def test_an_unreadable_file_is_refused_naming_the_path(self, tmp_path, capsys):
         path = tmp_path / "missing.key"
         with pytest.raises(SystemExit) as refused:

@@ -268,8 +268,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def _is_old_key_source(value: str) -> bool:
-    """Whether *value* names where the key is, rather than being the key."""
-    return value == STDIN or value.startswith(FILE_PREFIX)
+    """Whether *value* names where the key is, rather than being the key.
+
+    ``@csk_…`` naming no file is ``@<key-file>`` misread as ``@<key>``: the
+    key itself, and refused as one rather than reported as a missing file,
+    which would print it back (CR 2).
+    """
+    if value == STDIN:
+        return True
+    path = value.removeprefix(FILE_PREFIX)
+    if path == value:
+        return False
+    return not (path.startswith(RAW_KEY_PREFIX) and not Path(path).exists())
 
 
 def read_old_key(source: str) -> str:
@@ -297,6 +307,8 @@ def read_old_key(source: str) -> str:
             raise ValueError("--verify-old: no key was read from stdin") from None
     else:
         where = source.removeprefix(FILE_PREFIX)
+        if not where:
+            raise ValueError(f"--verify-old {FILE_PREFIX} names no file")
         try:
             text = Path(where).read_text()
         except (OSError, UnicodeDecodeError) as exc:

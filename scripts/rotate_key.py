@@ -121,6 +121,10 @@ DEFAULT_ENVIRONMENT = "production"
 STDIN = "-"
 FILE_PREFIX = "@"
 
+#: The most ``--verify-old`` reads from a file or a pipe. A key is 47
+#: characters; the limit only keeps ``@/dev/zero`` from reading forever (CR 4).
+MAX_KEY_SOURCE_CHARS = 4096
+
 #: The two forms, as every refusal and hint names them.
 OLD_KEY_FORMS = (
     f"--verify-old {FILE_PREFIX}<key-file>, or --verify-old {STDIN} with the key on stdin"
@@ -304,7 +308,7 @@ def read_old_key(source: str) -> str:
             if sys.stdin.isatty():
                 text = getpass("Revoked key (not echoed): ", stream=sys.stderr)
             else:
-                text = sys.stdin.read()
+                text = sys.stdin.read(MAX_KEY_SOURCE_CHARS + 1)
         except (EOFError, KeyboardInterrupt):
             raise ValueError("--verify-old: no key was read from stdin") from None
     else:
@@ -312,12 +316,14 @@ def read_old_key(source: str) -> str:
         if not where:
             raise ValueError(f"--verify-old {FILE_PREFIX} names no file")
         try:
-            text = Path(where).read_text()
+            with Path(where).open(encoding="utf-8") as source_file:
+                text = source_file.read(MAX_KEY_SOURCE_CHARS + 1)
         except (OSError, UnicodeDecodeError) as exc:
             reason = getattr(exc, "strerror", None) or type(exc).__name__
             raise ValueError(f"--verify-old: cannot read {where}: {reason}") from None
     key = text.strip()
-    if not key.startswith(RAW_KEY_PREFIX) or any(ch.isspace() for ch in key):
+    too_long = len(text) > MAX_KEY_SOURCE_CHARS
+    if too_long or not key.startswith(RAW_KEY_PREFIX) or any(ch.isspace() for ch in key):
         raise ValueError(f"--verify-old: {where} does not hold one {RAW_KEY_PREFIX} key on its own")
     return key
 

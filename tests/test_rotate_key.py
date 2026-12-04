@@ -365,6 +365,28 @@ class TestTheOldKeyNeverRidesInArgv:
         assert old not in err
         assert "not-a-key" not in err
 
+    def test_a_file_past_the_read_limit_is_refused(self, tmp_path, capsys):
+        """Reads stop at the limit: ``@/dev/zero`` must not read until memory
+        runs out (CR 4)."""
+        path = tmp_path / "old.key"
+        path.write_text(RAW_KEY_PREFIX + "a" * rotate_key_module.MAX_KEY_SOURCE_CHARS)
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{path}"])
+
+        assert refused.value.code == REFUSED
+        assert "does not hold one csk_ key" in capsys.readouterr().err
+
+    def test_a_piped_stdin_past_the_read_limit_is_refused(self, monkeypatch, capsys):
+        endless = RAW_KEY_PREFIX + "a" * rotate_key_module.MAX_KEY_SOURCE_CHARS
+        monkeypatch.setattr("sys.stdin", io.StringIO(endless))
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert refused.value.code == REFUSED
+        assert "stdin does not hold one csk_ key" in capsys.readouterr().err
+
     def test_a_piped_stdin_holding_no_key_is_refused(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.stdin", io.StringIO(""))
 

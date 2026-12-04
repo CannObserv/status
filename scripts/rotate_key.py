@@ -60,6 +60,17 @@ it just minted, so it can always prove that one works. It only ever held the
 operator to supply it — which they have in an exposure incident, and do not
 in a routine rotation. ``--verify-old`` is that half, and its absence is
 reported rather than passed over.
+
+``--verify-old`` takes the key from a file or stdin, never the command line
+(#163)::
+
+    rotate_key.py … --verify <base-url> --verify-old @/path/to/old.key
+    rotate_key.py … --verify <base-url> --verify-old - < /path/to/old.key
+
+A command line is kept in shell history, in ``ps`` while it runs and, since
+#161, in the agent telemetry store for 90 days; a key revoked by the time
+anyone reads it is what the flag proves, not something to assume. A raw key
+passed there is refused, before any other check, naming these two forms.
 """
 
 import argparse
@@ -67,12 +78,15 @@ import asyncio
 import sys
 from dataclasses import dataclass
 from datetime import datetime
+from getpass import getpass
+from pathlib import Path
 
 import httpx2
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.core.api_keys import (
     ENVIRONMENTS,
+    RAW_KEY_PREFIX,
     KeyRecord,
     LastKeyError,
     key_count,
@@ -98,6 +112,15 @@ VERIFY_TIMEOUT_SECONDS = 10.0
 #: that refuses ``--environment`` without ``--new-label`` needs to be able to
 #: tell "not passed" from "passed the default value" (CR 1).
 DEFAULT_ENVIRONMENT = "production"
+
+#: ``--verify-old``'s value reading the key from stdin; ``@`` prefixes a file.
+STDIN = "-"
+FILE_PREFIX = "@"
+
+#: The two forms, as every refusal and hint names them.
+OLD_KEY_FORMS = (
+    f"--verify-old {FILE_PREFIX}<key-file>, or --verify-old {STDIN} with the key on stdin"
+)
 
 #: Exit codes, distinguished so a caller can tell the three apart. A refusal
 #: means the database is untouched; a failed verification means it is not.
@@ -174,10 +197,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--verify-old",
-        metavar="RAW_KEY",
+        metavar="@FILE|-",
         help=(
-            "the raw key being revoked, so its 401 can be proven too. The script never held it, "
-            "only its hash"
+            "where to read the raw key being revoked, so its 401 can be proven too: @FILE, or - "
+            "for stdin (prompted without echo at a terminal). The script never held it, only its "
+            "hash. Never the key itself: a command line outlives the run"
         ),
     )
     return parser
@@ -192,6 +216,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     """
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    # First, so the first message names the forms: fixing another flag first
+    # would put the key on a second command line (#163). The value is never
+    # echoed; it may be a live key.
+    if args.verify_old is not None and not _is_old_key_source(args.verify_old):
+        parser.error(f"--verify-old never takes the key itself; pass {OLD_KEY_FORMS}")
 
     # Every one of these is a flag that would otherwise be accepted and then
     # do nothing. `--environment` is read off the parsed value rather than off
@@ -224,7 +254,55 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--verify-old needs --verify: there is nowhere to send the request")
     if args.environment is None:
         args.environment = DEFAULT_ENVIRONMENT
+    # Last, after every guard, and before anything writes: a key that cannot
+    # be read is refused with nothing revoked, rather than after the row is
+    # gone and the check with it.
+    if args.verify_old is not None:
+        try:
+            args.verify_old = read_old_key(args.verify_old)
+        except ValueError as exc:
+            parser.error(str(exc))
     return args
+
+
+def _is_old_key_source(value: str) -> bool:
+    """Whether *value* names where the key is, rather than being the key."""
+    return value == STDIN or value.startswith(FILE_PREFIX)
+
+
+def read_old_key(source: str) -> str:
+    """Return the one raw key at *source*: ``-`` for stdin, ``@<path>`` for a file.
+
+    At a terminal, ``-`` prompts through ``getpass``, which turns echo off:
+    ``input()`` would leave the key in the scrollback. The prompt goes to
+    stderr, as ``_confirm``'s does, since stdout may be piped.
+
+    Anything but one ``csk_`` key is refused, never sent: a 401 for the wrong
+    value (an env file's ``NAME=csk_…`` line, say) reads as ``PASS old key
+    rejected``. A refusal names the source, never the content.
+
+    Raises ``ValueError`` with the message to print.
+    """
+    if source == STDIN:
+        where = "stdin"
+        try:
+            if sys.stdin.isatty():
+                text = getpass("Revoked key (not echoed): ", stream=sys.stderr)
+            else:
+                text = sys.stdin.read()
+        except (EOFError, KeyboardInterrupt):
+            raise ValueError("--verify-old: no key was read from stdin") from None
+    else:
+        where = source.removeprefix(FILE_PREFIX)
+        try:
+            text = Path(where).read_text()
+        except (OSError, UnicodeDecodeError) as exc:
+            reason = getattr(exc, "strerror", None) or type(exc).__name__
+            raise ValueError(f"--verify-old: cannot read {where}: {reason}") from None
+    key = text.strip()
+    if not key.startswith(RAW_KEY_PREFIX) or any(ch.isspace() for ch in key):
+        raise ValueError(f"--verify-old: {where} does not hold one {RAW_KEY_PREFIX} key on its own")
+    return key
 
 
 async def apply(
@@ -504,7 +582,7 @@ def _unverified_hint(outcome: Outcome) -> list[str]:
     if outcome.raw_key is None:
         return [
             "NOT VERIFIED — the revoked key went unchecked: --verify <base-url> "
-            "--verify-old <raw> on the revoking run checks it now gets 401"
+            f"--verify-old {FILE_PREFIX}<key-file> on the revoking run checks it now gets 401"
         ]
     if outcome.revoked is None:
         run, rerun = "minting", "a re-run mints a second key"
@@ -585,14 +663,14 @@ async def main(args: argparse.Namespace) -> int:
         # to be scannable (CR 13).
         print(
             "NOT VERIFIED — nothing could be checked: --verify needs a key to "
-            "present, and this run minted none. Pass --verify-old <raw> to "
-            "check the revoked key instead."
+            "present, and this run minted none. Pass --verify-old "
+            f"{FILE_PREFIX}<key-file> to check the revoked key instead."
         )
         return NOT_VERIFIED
     if args.verify_old is None and outcome.revoked is not None:
         print(
             "old key not checked — this script only ever held its hash. "
-            "Pass --verify-old <raw> to prove it now returns 401."
+            f"Pass --verify-old {FILE_PREFIX}<key-file> to prove it now returns 401."
         )
     return OK if all(check.ok for check in checks) else NOT_VERIFIED
 

@@ -1277,3 +1277,80 @@ class TestAuditChannel:
         assert done.returncode == REFUSED, done.stdout
 
         audit_socket.assert_silent()
+
+
+class TestTheOldKeyIsTheOneBeingRevoked:
+    """A 401 proves only that the key presented is dead. Unless that key is
+    the one this run revokes, ``PASS old key rejected`` certifies nothing, so
+    a different key is refused before the write (CR 1, #163).
+    """
+
+    async def test_a_different_key_is_refused_and_nothing_is_written(
+        self, live_session, live_tenant
+    ):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+        doomed_id = str(doomed.id)
+
+        with pytest.raises(ValueError, match=doomed_id) as refused:
+            await apply(
+                live_session,
+                tenant_id=live_tenant,
+                revoke_id=doomed_id,
+                old_raw=(wrong := _old_key()),
+                dry_run=False,
+            )
+
+        assert wrong not in str(refused.value)
+        assert await _count(live_session, live_tenant) == 2
+
+    async def test_the_dry_run_refuses_it_too(self, live_session, live_tenant):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+
+        with pytest.raises(ValueError):
+            await apply(
+                live_session,
+                tenant_id=live_tenant,
+                revoke_id=str(doomed.id),
+                old_raw=_old_key(),
+                dry_run=True,
+            )
+
+    async def test_the_revoked_key_itself_is_accepted(self, live_session, live_tenant):
+        doomed, doomed_raw = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+
+        outcome = await apply(
+            live_session,
+            tenant_id=live_tenant,
+            revoke_id=str(doomed.id),
+            old_raw=doomed_raw,
+            dry_run=False,
+        )
+
+        assert outcome.revoked is not None
+        assert await _count(live_session, live_tenant) == 1
+
+    async def test_main_refuses_it_as_a_message(
+        self, factory, capsys, live_session, live_tenant, tmp_path
+    ):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+        path = tmp_path / "old.key"
+        path.write_text(wrong := _old_key())
+        argv = ["--tenant-id", live_tenant, "--revoke", str(doomed.id), "--yes"]
+        argv += ["--verify", "http://status:9000", "--verify-old", f"@{path}"]
+
+        code = await main(parse_args(argv))
+
+        captured = capsys.readouterr()
+        assert code == REFUSED
+        assert "is not key" in captured.err
+        assert "Nothing was written." in captured.err
+        assert wrong not in captured.err + captured.out
+        assert await _count(live_session, live_tenant) == 2

@@ -89,6 +89,7 @@ from src.core.api_keys import (
     RAW_KEY_PREFIX,
     KeyRecord,
     LastKeyError,
+    hash_key,
     key_count,
     keys_for,
     mint,
@@ -97,6 +98,7 @@ from src.core.api_keys import (
 )
 from src.core.database import get_session_factory
 from src.core.logging import configure_script_logging
+from src.core.models import ApiKey
 from src.core.tls import trusted
 from src.core.utils import format_utc_iso
 
@@ -279,7 +281,8 @@ def read_old_key(source: str) -> str:
 
     Anything but one ``csk_`` key is refused, never sent: a 401 for the wrong
     value (an env file's ``NAME=csk_…`` line, say) reads as ``PASS old key
-    rejected``. A refusal names the source, never the content.
+    rejected``. A refusal names the source, never the content. Whether it is
+    the key being revoked, ``apply()`` checks against the row (CR 1).
 
     Raises ``ValueError`` with the message to print.
     """
@@ -314,6 +317,7 @@ async def apply(
     revoke_id: str | None = None,
     force: bool = False,
     dry_run: bool = True,
+    old_raw: str | None = None,
 ) -> Outcome:
     """Perform the requested operations in one transaction; return what happened.
 
@@ -326,6 +330,10 @@ async def apply(
     caller that forgets to pass it writes nothing. Every refusal still fires:
     a dry run that passes where the real run would fail is a rehearsal that
     certifies the wrong thing.
+
+    ``old_raw``, the key ``--verify-old`` read, must be the key being revoked;
+    any other gets a 401 too, and ``PASS old key rejected`` would certify a
+    revocation nothing proved. Checked first, before the mint's audit line.
     """
     tenant_id = ulid_str(tenant_id)
     minted: KeyRecord | None = None
@@ -333,6 +341,8 @@ async def apply(
     revoked: KeyRecord | None = None
 
     try:
+        if old_raw is not None and revoke_id is not None:
+            await _refuse_another_key(session, tenant_id, revoke_id, old_raw)
         if new_label is not None:
             key, raw = await mint(session, tenant_id, new_label, environment)
             minted = KeyRecord.of(key)
@@ -357,6 +367,25 @@ async def apply(
         dry_run=dry_run,
         remaining_keys=remaining,
     )
+
+
+async def _refuse_another_key(
+    session: AsyncSession, tenant_id: str, revoke_id: str, old_raw: str
+) -> None:
+    """Raise ``ValueError`` unless *old_raw* is the key *revoke_id* names.
+
+    Compares hashes, the only form of the key the row holds. A missing key
+    or another tenant's is left to ``revoke()``, whose refusals say which.
+    The message names the key id and stored prefix, never the value given.
+    """
+    key = await session.get(ApiKey, revoke_id)
+    if key is None or ulid_str(key.tenant_id) != tenant_id:
+        return
+    if key.key_hash != hash_key(old_raw):
+        raise ValueError(
+            f"--verify-old: the key given is not key {ulid_str(revoke_id)} "
+            f"({key.key_prefix}…), the one being revoked; its 401 would prove nothing"
+        )
 
 
 def _timestamp(value: datetime | None) -> str:
@@ -629,6 +658,7 @@ async def main(args: argparse.Namespace) -> int:
                 revoke_id=args.revoke,
                 force=args.force,
                 dry_run=args.dry_run,
+                old_raw=args.verify_old,
             )
     except (LookupError, LastKeyError, ValueError) as exc:
         # Every one of these is raised before or instead of a write, and

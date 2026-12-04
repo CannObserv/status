@@ -1315,6 +1315,58 @@ class TestAuditChannel:
         assert not [line for line in audit_socket.datagrams(expected=2) if raw in line]
         assert raw not in done.stderr
 
+    def test_a_piped_old_key_reaches_the_probe_and_no_output(
+        self, run_script, audit_socket, seeded
+    ):
+        """``--verify-old -`` through the real entry point (CR 5): the key is
+        read from stdin, presented to the probe, and written nowhere. Port 1
+        refuses, so both probes fail and the run exits ``NOT_VERIFIED``."""
+        done = run_script(
+            "rotate_key.py",
+            "--tenant-id",
+            seeded["tenant_id"],
+            "--new-label",
+            "replacement",
+            "--revoke",
+            seeded["key_id"],
+            "--yes",
+            "--verify",
+            "http://127.0.0.1:1",
+            "--verify-old",
+            "-",
+            stdin=seeded["raw_key"] + "\n",
+        )
+
+        assert done.returncode == NOT_VERIFIED, done.stderr
+        assert "FAIL old key rejected:" in done.stdout
+        assert seeded["raw_key"] not in done.stdout + done.stderr
+        assert not [d for d in audit_socket.datagrams(expected=2) if seeded["raw_key"] in d]
+
+    def test_a_piped_wrong_key_is_refused_before_the_mint_is_recorded(
+        self, run_script, audit_socket, seeded
+    ):
+        """CR 1 at the entry point: the check runs before the mint, so a
+        refused rotation leaves no "api key minted" line for a rolled-back row."""
+        done = run_script(
+            "rotate_key.py",
+            "--tenant-id",
+            seeded["tenant_id"],
+            "--new-label",
+            "replacement",
+            "--revoke",
+            seeded["key_id"],
+            "--yes",
+            "--verify",
+            "http://127.0.0.1:1",
+            "--verify-old",
+            "-",
+            stdin=_old_key(),
+        )
+
+        assert done.returncode == REFUSED, done.stdout
+        assert "is not key" in done.stderr
+        audit_socket.assert_silent()
+
     def test_a_refused_run_records_nothing(self, run_script, audit_socket, seeded):
         """The last-key guard writes nothing to the database, so it must leave
         nothing on a channel an operator reads as a list of what happened."""

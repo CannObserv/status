@@ -129,8 +129,9 @@ async def sweep_monitors(
     Checks notifier's environment first and raises
     :class:`~src.core.alerting.EndpointMismatch` before writing anything: a
     sweep pointed at the wrong notifier fails loudly, as a failed unit. An
-    unreachable notifier is not that — the pass still marks what is missing,
-    and owes the alerts.
+    unreachable notifier is not that, nor is a ``/health`` answer that names
+    no environment, such as a redirect (#165): the pass still marks what is
+    missing, and owes the alerts.
 
     A monitor is marked ``missing`` whether or not the alert went out. The
     state describes the consumer, not our luck reaching notifier.

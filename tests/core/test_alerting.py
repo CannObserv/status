@@ -530,6 +530,12 @@ class TestCheckTemplate:
         with pytest.raises(NotifierUnavailable):
             await alerter.check_template("T", "B", {})
 
+    async def test_a_refusal_is_unavailable_too(self, alerter, notifier):
+        """A revoked key: unchecked, not a 500 (#165). Was uncaught on 0.4.0."""
+        notifier.post("/api/v1/preview").respond(401, json={"detail": "invalid key"})
+        with pytest.raises(NotifierUnavailable, match="AuthError"):
+            await alerter.check_template("T", "B", {})
+
 
 class TestKnownChannelIds:
     async def test_an_unreachable_notifier_is_unavailable(self, alerter, unreachable):
@@ -542,17 +548,11 @@ class TestKnownChannelIds:
         with pytest.raises(NotifierUnavailable):
             await alerter.known_channel_ids()
 
-    @pytest.mark.parametrize("probe", ["channels", "preview"])
-    async def test_a_refused_probe_is_unavailable_too(self, alerter, notifier, probe):
+    async def test_a_refusal_is_unavailable_too(self, alerter, notifier):
         """A revoked key: unverified, not a 500 (#165). Was uncaught on 0.4.0."""
-        notifier.route(path__startswith=f"/api/v1/{probe}").respond(
-            401, json={"detail": "invalid key"}
-        )
+        notifier.get("/api/v1/channels").respond(401, json={"detail": "invalid key"})
         with pytest.raises(NotifierUnavailable, match="AuthError"):
-            if probe == "channels":
-                await alerter.known_channel_ids()
-            else:
-                await alerter.check_template("T", "B", {})
+            await alerter.known_channel_ids()
 
     async def test_lists_co_status_own_channels(self, alerter, notifier):
         notifier.get("/api/v1/channels").respond(

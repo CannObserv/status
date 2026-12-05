@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx2
 
-# respx mocks httpx only; notifier-client 0.4.0 and the service send through
+# respx mocks httpx only; notifier-client (since 0.4.0) and the service send through
 # httpx2 (#125). The alias makes respx's `import httpx` resolve to httpx2, so its
 # mocks are httpx2 objects end to end. Tests only: production never calls it,
 # and tests/ci/test_http_stack.py checks the service without it. It has to run
@@ -341,6 +341,19 @@ def run_script(audit_socket, test_engine):
 
 #: Two channels co-status's notifier tenant owns in every route test.
 CHANNELS = ["01J00000000000000000000CH1", "01J00000000000000000000CH2"]
+
+#: Answers notifier's SDK cannot use (#165): a redirect, say from a login
+#: page in front of the wrong address, with and without the page, and an
+#: empty 200.
+UNUSABLE = {
+    "redirect": {"status_code": 302, "headers": {"Location": "/login"}},
+    "redirect with a page": {
+        "status_code": 302,
+        "headers": {"Location": "/login"},
+        "text": "<html>sign in</html>",
+    },
+    "empty 200": {"status_code": 200},
+}
 
 
 @dataclass

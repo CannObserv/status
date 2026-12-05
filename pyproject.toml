@@ -13,9 +13,9 @@ dependencies = [
     # alone would read the OS store (#58, #125).
     "certifi>=2026.10.23,<2027",
     "fastapi>=0.115.0,<0.166",
-    # notifier-client 0.4.0's HTTP library, and ours, so its exceptions match (#125).
+    # notifier-client's HTTP library since 0.4.0, and ours, so its exceptions match (#125).
     "httpx2>=2.16.2,<3",
-    "notifier-client>=0.4.0,<0.5",
+    "notifier-client>=0.5.0,<0.6",
     "pydantic>=2.14.2,<3",
     "python-json-logger>=4.0.0,<5",
     "python-ulid>=4.0.1,<5",
@@ -35,9 +35,11 @@ constraint-dependencies = [
 [tool.uv.sources]
 # Pinned to a tag, never a branch (notifier docs/RELEASING.md § Adopting a
 # release). Public repo, so no credential. Dependabot cannot move a git-sourced
-# pin: this line moves by hand. v0.4.0 sends through httpx2 (#125); its calls
-# are v0.3.2's: health, dispatch, preview, channels.list and redeliver (#10).
-notifier-client = { git = "https://github.com/CannObserv/notifier.git", subdirectory = "clients/python", tag = "v0.4.0" }
+# pin: this line moves by hand. Since v0.4.0 it sends through httpx2 (#125);
+# since v0.5.0 a 3xx, or a 2xx it cannot parse, raises NotifierError (#165).
+# Its calls are v0.3.2's: health, dispatch, preview, channels.list and
+# redeliver (#10).
+notifier-client = { git = "https://github.com/CannObserv/notifier.git", subdirectory = "clients/python", tag = "v0.5.0" }
 
 [dependency-groups]
 dev = [

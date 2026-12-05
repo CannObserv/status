@@ -1,6 +1,6 @@
 """One HTTP library in the process that runs: httpx2, never httpx (#125).
 
-notifier-client 0.4.0 sends through httpx2 and re-raises httpx2's exceptions.
+notifier-client sends through httpx2 since 0.4.0 and re-raises httpx2's exceptions.
 An ``except httpx.TransportError`` around an SDK call stops matching, and
 nothing fails to say so: an unreachable notifier escapes as a crash instead of
 ``NotifierUnavailable``. So the service moved whole, and these checks keep the

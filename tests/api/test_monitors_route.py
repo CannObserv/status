@@ -30,7 +30,7 @@ from src.core.api_keys import mint
 from src.core.models import MonitorEvent, Tenant
 from src.core.models.monitor import Monitor
 from src.core.monitors import CLEARED_TITLE, RECOVERY_TITLE
-from tests.conftest import CHANNELS
+from tests.conftest import CHANNELS, UNUSABLE
 
 HEADER = "X-API-Key"
 
@@ -120,6 +120,25 @@ class TestCreate:
 
     async def test_cannot_check_channels_while_notifier_is_down(self, api, headers, notifier):
         notifier.channels.mock(side_effect=httpx2.ConnectError("refused"))
+        response = await api.post(
+            "/api/v1/monitors",
+            headers=headers,
+            json={
+                "name": "m",
+                "interval_seconds": 600,
+                "channel_ids": CHANNELS,
+                "title_template": "T",
+                "body_template": "B",
+            },
+        )
+        assert response.status_code == 503
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_cannot_check_channels_against_an_unusable_answer(
+        self, api, headers, notifier, answer
+    ):
+        """Unverified, not unknown and not a 500 (#165)."""
+        notifier.channels.respond(**answer)
         response = await api.post(
             "/api/v1/monitors",
             headers=headers,
@@ -416,6 +435,41 @@ class TestWhenNotifierFails:
         response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
         assert response.status_code == 202
         assert not notifier.dispatch.called
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert (alert.kind, alert.dispatch_id, alert.dispatch_status) == (
+            "alert",
+            None,
+            "not_accepted",
+        )
+
+    @pytest.mark.parametrize("probe", ["health", "preview"])
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_probe_answer_still_records_the_checkin(
+        self, api, headers, monitor, notifier, db_session, probe, answer
+    ):
+        """A 500 with nothing recorded wherever the SDK raised past the probe
+        (#165): on notifier-client 0.5.0 every one of these; on 0.4.0 a preview
+        answer, and a redirect with a page."""
+        getattr(notifier, probe).respond(**answer)
+        response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        assert response.status_code == 202
+        assert not notifier.dispatch.called
+        assert (await _row(db_session, monitor["id"])).last_checkin_at is not None
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert (alert.kind, alert.dispatch_id, alert.dispatch_status) == (
+            "alert",
+            None,
+            "not_accepted",
+        )
+
+    async def test_an_unusable_dispatch_answer_still_records_the_checkin(
+        self, api, headers, monitor, notifier, db_session
+    ):
+        """Was a 500 with nothing recorded on notifier-client 0.4.0 (#165)."""
+        notifier.dispatch.respond(202, json={})
+        response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        assert response.status_code == 202
+        assert response.json()["dispatches"] == []
         alert = (await _events(db_session, monitor["id"]))[-1]
         assert (alert.kind, alert.dispatch_id, alert.dispatch_status) == (
             "alert",

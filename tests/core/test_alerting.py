@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 import httpx2
 import pytest
 import respx
-from notifier_client import NotifierClient, RetryConfig
+from notifier_client import MalformedResponse, NotifierClient, RetryConfig
 from notifier_client.types import DispatchOut
 
 from src.core.alerting import (
@@ -38,6 +38,7 @@ from src.core.alerting import (
 )
 from src.core.models.monitor import Monitor
 from src.core.monitors import MonitorState
+from tests.conftest import UNUSABLE
 
 BASE = NOTIFIER_URLS["development"]
 NOW = datetime(2026, 9, 9, 12, 0, 0, tzinfo=UTC)
@@ -196,6 +197,15 @@ class TestCheckEndpoint:
         with pytest.raises(NotifierUnavailable):
             await alerter.check_endpoint()
 
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable_not_mismatched(
+        self, alerter, notifier, answer
+    ):
+        """A non-answer names no environment, so it cannot be a mismatch (#165)."""
+        notifier.get("/health").respond(**answer)
+        with pytest.raises(NotifierUnavailable):
+            await alerter.check_endpoint()
+
 
 class TestSend:
     async def test_sends_the_templates_inline_with_the_variables(self, alerter, notifier):
@@ -345,6 +355,40 @@ class TestSend:
             )
         assert caught.value.status_code == code
 
+    @pytest.mark.parametrize("key", ["k", None], ids=["keyed", "unkeyed"])
+    @pytest.mark.parametrize(
+        "answer",
+        [{"status_code": 202, "json": {}}, {"status_code": 200}],
+        ids=["wrong shape", "empty"],
+    )
+    async def test_an_unusable_2xx_is_unavailable_and_never_retried(
+        self, alerter, notifier, answer, key
+    ):
+        """notifier answered, so the dispatch may have landed: not a refusal (#165).
+
+        Keyed or not, as a 5xx after notifier took it may have landed too.
+        """
+        route = notifier.post("/api/v1/dispatch").respond(**answer)
+        with pytest.raises(NotifierUnavailable) as caught:
+            await alerter.send(
+                title_template="t",
+                body_template="b",
+                variables={},
+                channel_ids=CHANNELS,
+                idempotency_key=key,
+            )
+        assert isinstance(caught.value.__cause__, MalformedResponse)
+        assert route.call_count == 1
+
+    async def test_a_redirect_is_rejected(self, alerter, notifier):
+        """Not a dispatch, and no sign one landed (#165)."""
+        notifier.post("/api/v1/dispatch").respond(302, headers={"Location": "/login"})
+        with pytest.raises(AlertRejected) as caught:
+            await alerter.send(
+                title_template="t", body_template="b", variables={}, channel_ids=CHANNELS
+            )
+        assert caught.value.status_code == 302
+
     def test_every_way_of_not_getting_a_record_is_one_family(self):
         """The sweep's rule turns on one fact — did notifier accept it — so
         callers catch one base class."""
@@ -422,6 +466,21 @@ class TestRedeliver:
             await alerter.redeliver("01J0000000000000000000DISP")
         assert route.call_count == 1
 
+    @pytest.mark.parametrize(
+        "answer",
+        [{"status_code": 202, "json": {}}, {"status_code": 200}],
+        ids=["wrong shape", "empty"],
+    )
+    async def test_an_unusable_2xx_is_unavailable_and_never_retried(
+        self, alerter, notifier, answer
+    ):
+        """It may have spent an attempt; the next pass asks again (#165)."""
+        route = notifier.post(REDELIVER).respond(**answer)
+        with pytest.raises(NotifierUnavailable) as caught:
+            await alerter.redeliver("01J0000000000000000000DISP")
+        assert isinstance(caught.value.__cause__, MalformedResponse)
+        assert route.call_count == 1
+
     def test_capped_is_a_rejection(self):
         """Callers that only care whether a record came back catch one family."""
         assert issubclass(RedeliveryCapped, AlertRejected)
@@ -464,10 +523,35 @@ class TestCheckTemplate:
         with pytest.raises(NotifierUnavailable):
             await alerter.check_template("T", "B", {})
 
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable(self, alerter, notifier, answer):
+        """Not a render error: notifier never said whether it could render (#165)."""
+        notifier.post("/api/v1/preview").respond(**answer)
+        with pytest.raises(NotifierUnavailable):
+            await alerter.check_template("T", "B", {})
+
+    async def test_a_refusal_is_unavailable_too(self, alerter, notifier):
+        """A revoked key: unchecked, not a 500 (#165). Was uncaught on 0.4.0."""
+        notifier.post("/api/v1/preview").respond(401, json={"detail": "invalid key"})
+        with pytest.raises(NotifierUnavailable, match="AuthError"):
+            await alerter.check_template("T", "B", {})
+
 
 class TestKnownChannelIds:
     async def test_an_unreachable_notifier_is_unavailable(self, alerter, unreachable):
         with pytest.raises(NotifierUnavailable):
+            await alerter.known_channel_ids()
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable(self, alerter, notifier, answer):
+        notifier.get("/api/v1/channels").respond(**answer)
+        with pytest.raises(NotifierUnavailable):
+            await alerter.known_channel_ids()
+
+    async def test_a_refusal_is_unavailable_too(self, alerter, notifier):
+        """A revoked key: unverified, not a 500 (#165). Was uncaught on 0.4.0."""
+        notifier.get("/api/v1/channels").respond(401, json={"detail": "invalid key"})
+        with pytest.raises(NotifierUnavailable, match="AuthError"):
             await alerter.known_channel_ids()
 
     async def test_lists_co_status_own_channels(self, alerter, notifier):

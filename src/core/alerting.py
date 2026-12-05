@@ -22,7 +22,13 @@ from datetime import datetime
 from typing import Any
 
 import httpx2
-from notifier_client import NotifierClient, NotifierError, RateLimited, ServerError
+from notifier_client import (
+    MalformedResponse,
+    NotifierClient,
+    NotifierError,
+    RateLimited,
+    ServerError,
+)
 from notifier_client.types import DispatchOut
 
 from src.core.credentials import read_credential
@@ -66,11 +72,18 @@ class AlertNotAccepted(Exception):
 
 
 class NotifierUnavailable(AlertNotAccepted):
-    """A network failure, or a 5xx/429 after the SDK's retries."""
+    """notifier gave no answer co-status can use.
+
+    A network failure, a 5xx/429 after the SDK's retries, or a 2xx the SDK
+    could not read (#165). After a 5xx or an unreadable 2xx the alert may
+    have landed anyway; a keyed resend dedups. From a probe (``/health``,
+    preview, channels), any answer it cannot use, a redirect included.
+    """
 
 
 class AlertRejected(AlertNotAccepted):
-    """notifier refused the request (a 4xx other than unknown channels)."""
+    """notifier refused the request: a 4xx other than unknown channels, or a
+    3xx, which is not a dispatch and no sign that one landed (#165)."""
 
     def __init__(self, message: str, status_code: int | None) -> None:
         super().__init__(message)
@@ -239,11 +252,18 @@ class Alerter:
         self.environment = environment
 
     async def check_endpoint(self) -> None:
-        """Raise unless notifier's ``/health`` names co-status's environment."""
+        """Raise unless notifier's ``/health`` names co-status's environment.
+
+        :class:`EndpointMismatch` only when it names another;
+        :class:`NotifierUnavailable` for any answer it cannot use, a redirect
+        or an empty body included, since that names none (#165).
+        """
         try:
             health = await self._client.health()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier /health unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier /health answered unusably: {exc!r}") from exc
         theirs = health.get("environment")
         if theirs != self.environment:
             raise EndpointMismatch(
@@ -254,24 +274,36 @@ class Alerter:
     async def check_template(
         self, title_template: str, body_template: str, variables: dict[str, Any]
     ) -> None:
-        """Raise :class:`TemplateRejected` unless notifier can render these."""
+        """Raise :class:`TemplateRejected` unless notifier can render these.
+
+        :class:`NotifierUnavailable` when notifier gives no usable answer,
+        a refusal included (#165): unchecked, not rejected.
+        """
         try:
             preview = await self._client.preview(
                 title_template=title_template, body_template=body_template, variables=variables
             )
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier preview unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier preview answered unusably: {exc!r}") from exc
         error = preview.error if isinstance(preview.error, str) else None
         if error:
             section = preview.error_section if isinstance(preview.error_section, str) else None
             raise TemplateRejected(section, error)
 
     async def known_channel_ids(self) -> set[str]:
-        """The channel ids co-status's own notifier tenant owns."""
+        """The channel ids co-status's own notifier tenant owns.
+
+        :class:`NotifierUnavailable` when notifier gives no usable answer,
+        a refusal included (#165): unverified, never an empty set.
+        """
         try:
             channels = await self._client.channels.list()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier channels unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier channels answered unusably: {exc!r}") from exc
         return {str(c.id) for c in channels}
 
     async def send(
@@ -334,14 +366,17 @@ class Alerter:
         failed comes back unchanged. Raises :class:`RedeliveryCapped` on a
         409, :class:`AlertRejected` on any other 4xx (a 404 is a dispatch
         notifier no longer has), and :class:`NotifierUnavailable` as ``send``
-        does. Never retried here or in the SDK: each call can spend an attempt
-        against notifier's per-channel cap. Sweep only — one call can take
-        about 8 s per failed channel, more than a check-in's budget.
+        does, on an answer it could not read too (#165). Never retried here
+        or in the SDK: each call can spend an attempt against notifier's
+        per-channel cap. Sweep only — one call can take about 8 s per failed
+        channel, more than a check-in's budget.
         """
         try:
             dispatch = await self._client.redeliver(dispatch_id)
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier redeliver unreachable: {exc!r}") from exc
+        except MalformedResponse as exc:
+            raise NotifierUnavailable(f"notifier redeliver answered unreadably: {exc!r}") from exc
         except NotifierError as exc:
             if exc.status_code == 409:
                 raise RedeliveryCapped(str(exc), tuple(_detail_channel_ids(exc))) from exc
@@ -368,6 +403,8 @@ class Alerter:
             )
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier dispatch unreachable: {exc!r}") from exc
+        except MalformedResponse as exc:
+            raise NotifierUnavailable(f"notifier dispatch answered unreadably: {exc!r}") from exc
         except NotifierError as exc:
             unknown = _unknown_channel_ids(exc)
             if unknown:

@@ -212,6 +212,23 @@ class TestTheOwedAlert:
         (event,) = await _events(db_session, monitor)
         assert (event.kind, event.dispatch_id) == ("missing", None)
 
+    async def test_an_unreadable_answer_leaves_the_alert_owed_under_the_same_key(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """It may have landed, so the resend is keyed (#165). On notifier-client
+        0.4.0 this answer raised KeyError and crashed the pass."""
+        notifier.dispatch.respond(202, json={})
+        monitor = await _save(db_session, tenant)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+        assert report.owed == [str(monitor.id)]
+        assert monitor.state == MonitorState.MISSING
+        assert monitor.last_alert_at is None
+
+        await sweep_monitors(db_session, alerter, NOW + timedelta(minutes=1))
+        keys = [body["idempotency_key"] for body in notifier.dispatched()]
+        assert keys == [missing_key(monitor, NOW)] * 2
+
     async def test_the_next_pass_delivers_it_once_under_the_same_key(
         self, db_session, tenant, alerter, notifier
     ):

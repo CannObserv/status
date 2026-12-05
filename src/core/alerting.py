@@ -22,7 +22,13 @@ from datetime import datetime
 from typing import Any
 
 import httpx2
-from notifier_client import NotifierClient, NotifierError, RateLimited, ServerError
+from notifier_client import (
+    MalformedResponse,
+    NotifierClient,
+    NotifierError,
+    RateLimited,
+    ServerError,
+)
 from notifier_client.types import DispatchOut
 
 from src.core.credentials import read_credential
@@ -66,11 +72,18 @@ class AlertNotAccepted(Exception):
 
 
 class NotifierUnavailable(AlertNotAccepted):
-    """A network failure, or a 5xx/429 after the SDK's retries."""
+    """notifier gave no answer co-status can use.
+
+    A network failure, a 5xx/429 after the SDK's retries, or a 2xx the SDK
+    could not read (#165). After a 5xx or an unreadable 2xx the alert may
+    have landed anyway; a keyed resend dedups. From a probe (``/health``,
+    preview, channels), any answer it cannot use, a redirect included.
+    """
 
 
 class AlertRejected(AlertNotAccepted):
-    """notifier refused the request (a 4xx other than unknown channels)."""
+    """notifier refused the request: a 4xx other than unknown channels, or a
+    3xx, which is not a dispatch and no sign that one landed (#165)."""
 
     def __init__(self, message: str, status_code: int | None) -> None:
         super().__init__(message)
@@ -340,14 +353,17 @@ class Alerter:
         failed comes back unchanged. Raises :class:`RedeliveryCapped` on a
         409, :class:`AlertRejected` on any other 4xx (a 404 is a dispatch
         notifier no longer has), and :class:`NotifierUnavailable` as ``send``
-        does. Never retried here or in the SDK: each call can spend an attempt
-        against notifier's per-channel cap. Sweep only — one call can take
-        about 8 s per failed channel, more than a check-in's budget.
+        does, on an answer it could not read too (#165). Never retried here
+        or in the SDK: each call can spend an attempt against notifier's
+        per-channel cap. Sweep only — one call can take about 8 s per failed
+        channel, more than a check-in's budget.
         """
         try:
             dispatch = await self._client.redeliver(dispatch_id)
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier redeliver unreachable: {exc!r}") from exc
+        except MalformedResponse as exc:
+            raise NotifierUnavailable(f"notifier redeliver answered unreadably: {exc!r}") from exc
         except NotifierError as exc:
             if exc.status_code == 409:
                 raise RedeliveryCapped(str(exc), tuple(_detail_channel_ids(exc))) from exc
@@ -374,6 +390,8 @@ class Alerter:
             )
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier dispatch unreachable: {exc!r}") from exc
+        except MalformedResponse as exc:
+            raise NotifierUnavailable(f"notifier dispatch answered unreadably: {exc!r}") from exc
         except NotifierError as exc:
             unknown = _unknown_channel_ids(exc)
             if unknown:

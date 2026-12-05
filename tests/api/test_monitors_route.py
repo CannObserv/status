@@ -460,6 +460,21 @@ class TestWhenNotifierFails:
             "not_accepted",
         )
 
+    async def test_an_unusable_dispatch_answer_still_records_the_checkin(
+        self, api, headers, monitor, notifier, db_session
+    ):
+        """Was a 500 with nothing recorded on notifier-client 0.4.0 (#165)."""
+        notifier.dispatch.respond(202, json={})
+        response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        assert response.status_code == 202
+        assert response.json()["dispatches"] == []
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert (alert.kind, alert.dispatch_id, alert.dispatch_status) == (
+            "alert",
+            None,
+            "not_accepted",
+        )
+
     async def test_a_notifier_in_the_wrong_environment_is_sent_nothing(
         self, api, headers, monitor, notifier, db_session
     ):

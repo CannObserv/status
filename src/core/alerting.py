@@ -261,6 +261,8 @@ class Alerter:
             )
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier preview unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier preview answered unusably: {exc!r}") from exc
         error = preview.error if isinstance(preview.error, str) else None
         if error:
             section = preview.error_section if isinstance(preview.error_section, str) else None

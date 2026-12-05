@@ -423,6 +423,27 @@ class TestWhenNotifierFails:
             "not_accepted",
         )
 
+    @pytest.mark.parametrize(
+        "answer",
+        [{"status_code": 302, "headers": {"Location": "/login"}}, {"status_code": 200}],
+        ids=["redirect", "empty 200"],
+    )
+    async def test_an_unusable_preview_answer_still_records_the_checkin(
+        self, api, headers, monitor, notifier, db_session, answer
+    ):
+        """Was a 500 with nothing recorded (#165): the SDK raised past the probe."""
+        notifier.preview.respond(**answer)
+        response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        assert response.status_code == 202
+        assert not notifier.dispatch.called
+        assert (await _row(db_session, monitor["id"])).last_checkin_at is not None
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert (alert.kind, alert.dispatch_id, alert.dispatch_status) == (
+            "alert",
+            None,
+            "not_accepted",
+        )
+
     async def test_a_notifier_in_the_wrong_environment_is_sent_nothing(
         self, api, headers, monitor, notifier, db_session
     ):

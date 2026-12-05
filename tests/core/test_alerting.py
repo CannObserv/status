@@ -79,6 +79,14 @@ def _monitor(**overrides) -> Monitor:
     return Monitor(**fields)
 
 
+#: Answers notifier's SDK cannot use (#165): a redirect, say from a login
+#: page in front of the wrong address, and an empty 200.
+UNUSABLE = {
+    "redirect": {"status_code": 302, "headers": {"Location": "/login"}},
+    "empty 200": {"status_code": 200},
+}
+
+
 @pytest.fixture
 def client() -> NotifierClient:
     """A real SDK client with instant retries, so a 5xx test does not sleep."""
@@ -461,6 +469,13 @@ class TestCheckTemplate:
         assert "undefined" in caught.value.message
 
     async def test_an_unreachable_preview_is_unavailable(self, alerter, unreachable):
+        with pytest.raises(NotifierUnavailable):
+            await alerter.check_template("T", "B", {})
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable(self, alerter, notifier, answer):
+        """Not a render error: notifier never said whether it could render (#165)."""
+        notifier.post("/api/v1/preview").respond(**answer)
         with pytest.raises(NotifierUnavailable):
             await alerter.check_template("T", "B", {})
 

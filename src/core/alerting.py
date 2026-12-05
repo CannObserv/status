@@ -252,7 +252,12 @@ class Alerter:
         self.environment = environment
 
     async def check_endpoint(self) -> None:
-        """Raise unless notifier's ``/health`` names co-status's environment."""
+        """Raise unless notifier's ``/health`` names co-status's environment.
+
+        :class:`EndpointMismatch` only when it names another;
+        :class:`NotifierUnavailable` for any answer it cannot use, a redirect
+        or an empty body included, since that names none (#165).
+        """
         try:
             health = await self._client.health()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
@@ -269,7 +274,11 @@ class Alerter:
     async def check_template(
         self, title_template: str, body_template: str, variables: dict[str, Any]
     ) -> None:
-        """Raise :class:`TemplateRejected` unless notifier can render these."""
+        """Raise :class:`TemplateRejected` unless notifier can render these.
+
+        :class:`NotifierUnavailable` when notifier gives no usable answer,
+        a refusal included (#165): unchecked, not rejected.
+        """
         try:
             preview = await self._client.preview(
                 title_template=title_template, body_template=body_template, variables=variables
@@ -284,7 +293,11 @@ class Alerter:
             raise TemplateRejected(section, error)
 
     async def known_channel_ids(self) -> set[str]:
-        """The channel ids co-status's own notifier tenant owns."""
+        """The channel ids co-status's own notifier tenant owns.
+
+        :class:`NotifierUnavailable` when notifier gives no usable answer,
+        a refusal included (#165): unverified, never an empty set.
+        """
         try:
             channels = await self._client.channels.list()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:

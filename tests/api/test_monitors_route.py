@@ -447,7 +447,9 @@ class TestWhenNotifierFails:
     async def test_an_unusable_probe_answer_still_records_the_checkin(
         self, api, headers, monitor, notifier, db_session, probe, answer
     ):
-        """Was a 500 with nothing recorded (#165): the SDK raised past the probe."""
+        """A 500 with nothing recorded wherever the SDK raised past the probe
+        (#165): on notifier-client 0.5.0 every one of these; on 0.4.0 a preview
+        answer, and a redirect with a page."""
         getattr(notifier, probe).respond(**answer)
         response = await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
         assert response.status_code == 202

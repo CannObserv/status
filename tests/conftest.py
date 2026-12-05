@@ -319,9 +319,10 @@ def run_script(audit_socket, test_engine):
     entry point.
     """
 
-    def run(script: str, *argv: str) -> subprocess.CompletedProcess:
+    def run(script: str, *argv: str, stdin: str | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, f"scripts/{script}", *argv],
+            input=stdin,
             cwd=Path(__file__).resolve().parents[1],
             env={
                 **os.environ,

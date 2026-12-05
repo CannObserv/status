@@ -10,7 +10,9 @@ the one thing the ad-hoc program could not do at all: put the mint and the
 revoke in a single transaction.
 """
 
+import io
 import secrets
+import sys
 from datetime import UTC, datetime
 
 import httpx2
@@ -25,15 +27,17 @@ from scripts.rotate_key import (
     OK,
     REFUSED,
     VERIFY_PATH,
+    Check,
     Outcome,
     apply,
+    build_parser,
     main,
     parse_args,
     render,
     render_list,
     verify,
 )
-from src.core.api_keys import KeyRecord, LastKeyError, hash_key, keys_for, mint
+from src.core.api_keys import RAW_KEY_PREFIX, KeyRecord, LastKeyError, hash_key, keys_for, mint
 from src.core.db_safety import ProductionDatabaseError
 from src.core.models import ApiKey, Tenant
 
@@ -59,7 +63,7 @@ ROTATE_UNVERIFIED = (
 )
 REVOKE_UNVERIFIED = (
     "NOT VERIFIED — the revoked key went unchecked: --verify <base-url> "
-    "--verify-old <raw> on the revoking run checks it now gets 401"
+    "--verify-old @<key-file> on the revoking run checks it now gets 401"
 )
 
 
@@ -185,7 +189,9 @@ class TestArgumentParsing:
         with pytest.raises(SystemExit):
             parse_args(["--tenant-id", TENANT, "--new-label", "x", "--force"])
 
-    def test_refuses_verify_old_with_nothing_being_revoked(self):
+    def test_refuses_verify_old_with_nothing_being_revoked(self, capsys):
+        """Refused before stdin is read: pytest's stdin raises on a read, so a
+        read ahead of this guard would fail with another message."""
         with pytest.raises(SystemExit):
             parse_args(
                 [
@@ -196,14 +202,248 @@ class TestArgumentParsing:
                     "--verify",
                     "http://status:9000",
                     "--verify-old",
-                    "csk_whatever",
+                    "-",
                 ]
             )
 
-    def test_refuses_verify_old_without_a_base_url(self):
+        assert "nothing is being revoked" in capsys.readouterr().err
+
+    def test_refuses_verify_old_without_a_base_url(self, capsys):
         """There is nowhere to send the request that proves the 401."""
         with pytest.raises(SystemExit):
-            parse_args(["--tenant-id", TENANT, "--revoke", KEY, "--verify-old", "csk_whatever"])
+            parse_args(["--tenant-id", TENANT, "--revoke", KEY, "--verify-old", "-"])
+
+        assert "--verify-old needs --verify" in capsys.readouterr().err
+
+
+def _old_key() -> str:
+    """A key-shaped value made per test, so no key sits in source or argv."""
+    return RAW_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+#: The flags every ``--verify-old`` refusal below runs with, bar the source.
+VERIFY_OLD_ARGV = ["--tenant-id", TENANT, "--revoke", KEY, "--verify", "http://status:9000"]
+
+
+class TestTheOldKeyNeverRidesInArgv:
+    """``--verify-old`` takes the revoked key from a file or stdin, never argv
+    (#163). An argument lands in shell history, ``ps``, and since #161 the
+    telemetry store, for 90 days; that the key is revoked by the time anyone
+    reads it is exactly what this flag exists to prove, not to assume.
+    """
+
+    def test_a_key_file_is_read(self, tmp_path):
+        old = _old_key()
+        path = tmp_path / "old.key"
+        path.write_text(old + "\n")
+
+        args = parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{path}"])
+
+        assert args.verify_old == old
+
+    def test_the_equals_spelling_reads_the_file_too(self, tmp_path):
+        old = _old_key()
+        path = tmp_path / "old.key"
+        path.write_text(old)
+
+        args = parse_args([*VERIFY_OLD_ARGV, f"--verify-old=@{path}"])
+
+        assert args.verify_old == old
+
+    def test_a_dash_reads_a_piped_stdin(self, monkeypatch):
+        old = _old_key()
+        monkeypatch.setattr("sys.stdin", io.StringIO(old + "\n"))
+
+        args = parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert args.verify_old == old
+
+    def test_a_dash_at_a_terminal_prompts_without_echo(self, monkeypatch, capsys):
+        """``input()`` would echo the key into the terminal's scrollback;
+        ``getpass`` reads the terminal itself with echo off. Its prompt goes
+        to stderr, as ``_confirm``'s does, since stdout may be piped."""
+        old = _old_key()
+        prompted = []
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr(
+            rotate_key_module,
+            "getpass",
+            lambda prompt, stream: prompted.append((prompt, stream)) or old,
+        )
+
+        args = parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert args.verify_old == old
+        assert [stream for _, stream in prompted] == [sys.stderr]
+
+    @pytest.mark.parametrize("raw", ["csk_", "key", ""], ids=["key-shaped", "other", "empty"])
+    def test_a_raw_value_in_argv_is_refused_naming_both_forms(self, raw, capsys):
+        value = raw + secrets.token_urlsafe(8) if raw else raw
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", value])
+
+        err = capsys.readouterr().err
+        assert refused.value.code == REFUSED
+        assert "--verify-old @<key-file>" in err
+        assert "--verify-old -" in err
+        if value:
+            assert value not in err
+
+    def test_the_argv_refusal_comes_before_every_other_guard(self, capsys):
+        """The first message is the one that names the new form: an operator
+        fixing another flag first would put the key in argv a second time."""
+        value = _old_key()
+        with pytest.raises(SystemExit):
+            parse_args(["--tenant-id", TENANT, "--new-label", "x", "--verify-old", value])
+
+        err = capsys.readouterr().err
+        assert "--verify-old @<key-file>" in err
+        assert value not in err
+
+    def test_the_key_itself_behind_an_at_sign_is_refused_unechoed(self, capsys):
+        """``@<key-file>`` misread as ``@<key>``: still the key in argv, and
+        the missing-file message would have printed it back (CR 2)."""
+        value = _old_key()
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{value}"])
+
+        err = capsys.readouterr().err
+        assert refused.value.code == REFUSED
+        assert "never takes the key itself" in err
+        assert value not in err
+
+    def test_a_key_file_named_like_a_key_is_still_read(self, tmp_path, monkeypatch):
+        """Only a value that is no file reads as the key itself."""
+        old = _old_key()
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "csk_old.key").write_text(old)
+
+        args = parse_args([*VERIFY_OLD_ARGV, "--verify-old", "@csk_old.key"])
+
+        assert args.verify_old == old
+
+    def test_an_at_sign_naming_no_file_is_refused_plainly(self, capsys):
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "@"])
+
+        assert refused.value.code == REFUSED
+        assert "--verify-old @ names no file" in capsys.readouterr().err
+
+    def test_an_unreadable_file_is_refused_naming_the_path(self, tmp_path, capsys):
+        path = tmp_path / "missing.key"
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{path}"])
+
+        assert refused.value.code == REFUSED
+        assert str(path) in capsys.readouterr().err
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "",
+            "\n",
+            "NOTIFIER_KEY={key}\n",
+            "{key}\n{key}\n",
+            "{key} trailing\n",
+            "not-a-key\n",
+        ],
+        ids=["empty", "blank", "env-line", "two-keys", "two-words", "not-a-key"],
+    )
+    def test_anything_but_one_key_is_refused_unechoed(self, content, tmp_path, capsys):
+        """Never sent: a 401 for the wrong value reads as ``PASS old key
+        rejected``. And never printed back, since it may be a live secret."""
+        old = _old_key()
+        path = tmp_path / "old.key"
+        path.write_text(content.format(key=old))
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{path}"])
+
+        err = capsys.readouterr().err
+        assert refused.value.code == REFUSED
+        assert "does not hold one csk_ key" in err
+        assert old not in err
+        assert "not-a-key" not in err
+
+    def test_a_file_past_the_read_limit_is_refused(self, tmp_path, capsys):
+        """Reads stop at the limit: ``@/dev/zero`` must not read until memory
+        runs out (CR 4)."""
+        path = tmp_path / "old.key"
+        path.write_text(RAW_KEY_PREFIX + "a" * rotate_key_module.MAX_KEY_SOURCE_CHARS)
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", f"@{path}"])
+
+        assert refused.value.code == REFUSED
+        assert "does not hold one csk_ key" in capsys.readouterr().err
+
+    def test_a_piped_stdin_past_the_read_limit_is_refused(self, monkeypatch, capsys):
+        endless = RAW_KEY_PREFIX + "a" * rotate_key_module.MAX_KEY_SOURCE_CHARS
+        monkeypatch.setattr("sys.stdin", io.StringIO(endless))
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert refused.value.code == REFUSED
+        assert "stdin does not hold one csk_ key" in capsys.readouterr().err
+
+    def test_a_piped_stdin_holding_no_key_is_refused(self, monkeypatch, capsys):
+        monkeypatch.setattr("sys.stdin", io.StringIO(""))
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert refused.value.code == REFUSED
+        assert "stdin does not hold one csk_ key" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("raised", [EOFError, KeyboardInterrupt], ids=["ctrl-d", "ctrl-c"])
+    def test_backing_out_of_the_prompt_is_a_refusal_not_a_traceback(
+        self, raised, monkeypatch, capsys
+    ):
+        def interrupted(prompt, stream):
+            raise raised
+
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        monkeypatch.setattr(rotate_key_module, "getpass", interrupted)
+
+        with pytest.raises(SystemExit) as refused:
+            parse_args([*VERIFY_OLD_ARGV, "--verify-old", "-"])
+
+        assert refused.value.code == REFUSED
+        assert "no key was read" in capsys.readouterr().err
+
+    def test_the_help_names_both_forms(self):
+        help_text = " ".join(build_parser().format_help().lower().split())
+
+        assert "@file|-" in help_text
+        assert "never the key itself" in help_text
+        assert "piped, it needs --yes" in help_text
+
+    async def test_main_sends_the_file_s_key_to_the_old_key_probe(
+        self, factory, capsys, live_session, live_tenant, tmp_path, monkeypatch
+    ):
+        """End to end in-process: the key read from the file is the one the
+        401 probe presents, on the revoking run."""
+        doomed, doomed_raw = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+        path = tmp_path / "old.key"
+        path.write_text(doomed_raw + "\n")
+        sent = []
+
+        def fake_verify(base_url, *, new_raw=None, old_raw=None):
+            sent.append(old_raw)
+            return [Check(name="old key rejected (uncontrolled)", ok=True, detail="401")]
+
+        monkeypatch.setattr(rotate_key_module, "verify", fake_verify)
+        argv = ["--tenant-id", live_tenant, "--revoke", str(doomed.id), "--yes"]
+        argv += ["--verify", "http://status:9000", "--verify-old", f"@{path}"]
+
+        code = await main(parse_args(argv))
+
+        assert code == OK
+        assert sent == [doomed_raw]
+        assert doomed_raw not in capsys.readouterr().out
 
 
 class TestApply:
@@ -566,7 +806,7 @@ class TestListing:
             ["--verify", "http://status:9000"],
             ["--dry-run"],
             ["--yes"],
-            ["--verify-old", "csk_x"],
+            ["--verify-old", "-"],
         ],
         ids=["mint", "revoke", "force", "verify", "dry-run", "yes", "verify-old"],
     )
@@ -650,6 +890,30 @@ class TestVerificationNeverReportsSuccessHavingCheckedNothing:
         # One instruction, not two. The older "old key not checked" hint ends
         # by telling the operator the same thing (CR 13).
         assert out.lower().count("--verify-old") == 1
+        assert "Pass --verify-old @<key-file> to check the revoked key instead." in out
+
+    async def test_a_rotation_without_the_old_key_names_the_form_to_pass_it(
+        self, factory, capsys, live_session, live_tenant, monkeypatch
+    ):
+        """The new key passed; the old one went unchecked, and the line says
+        how to hand it over without putting it in argv (#163)."""
+        old, _ = await mint(live_session, live_tenant, "old", "production")
+        await live_session.commit()
+        monkeypatch.setattr(
+            rotate_key_module,
+            "verify",
+            lambda base_url, *, new_raw=None, old_raw=None: [
+                Check(name="new key accepted", ok=True, detail="200")
+            ],
+        )
+        argv = ["--tenant-id", live_tenant, "--new-label", "new", "--revoke", str(old.id)]
+        argv += ["--yes", "--verify", "http://status:9000"]
+
+        code = await main(parse_args(argv))
+
+        out = capsys.readouterr().out
+        assert code == OK
+        assert "Pass --verify-old @<key-file> to prove it now returns 401." in out
 
     def test_an_uncontrolled_old_key_check_says_so(self):
         """A 401 only means "revoked" if something proves the endpoint would
@@ -771,7 +1035,7 @@ class TestTheUnverifiedLineFitsWhatTheRunDid:
         assert "new key" not in out
 
     async def test_a_rerun_with_the_flags_refuses_so_the_line_names_the_revoking_run(
-        self, factory, capsys, live_session, live_tenant
+        self, factory, capsys, live_session, live_tenant, tmp_path
     ):
         """The revoked row is gone, so a second run with `--verify` and
         `--verify-old` is refused: the flags only work on the revoking run,
@@ -783,8 +1047,10 @@ class TestTheUnverifiedLineFitsWhatTheRunDid:
         await main(parse_args(["--tenant-id", live_tenant, "--revoke", doomed_id, "--yes"]))
         assert "on the revoking run" in capsys.readouterr().out
 
+        path = tmp_path / "old.key"
+        path.write_text(_old_key())
         argv = ["--tenant-id", live_tenant, "--revoke", doomed_id, "--yes"]
-        argv += ["--verify", "http://status:9000", "--verify-old", "csk_doomed"]
+        argv += ["--verify", "http://status:9000", "--verify-old", f"@{path}"]
         code = await main(parse_args(argv))
 
         assert code == REFUSED
@@ -1049,6 +1315,58 @@ class TestAuditChannel:
         assert not [line for line in audit_socket.datagrams(expected=2) if raw in line]
         assert raw not in done.stderr
 
+    def test_a_piped_old_key_reaches_the_probe_and_no_output(
+        self, run_script, audit_socket, seeded
+    ):
+        """``--verify-old -`` through the real entry point (CR 5): the key is
+        read from stdin, presented to the probe, and written nowhere. Port 1
+        refuses, so both probes fail and the run exits ``NOT_VERIFIED``."""
+        done = run_script(
+            "rotate_key.py",
+            "--tenant-id",
+            seeded["tenant_id"],
+            "--new-label",
+            "replacement",
+            "--revoke",
+            seeded["key_id"],
+            "--yes",
+            "--verify",
+            "http://127.0.0.1:1",
+            "--verify-old",
+            "-",
+            stdin=seeded["raw_key"] + "\n",
+        )
+
+        assert done.returncode == NOT_VERIFIED, done.stderr
+        assert "FAIL old key rejected:" in done.stdout
+        assert seeded["raw_key"] not in done.stdout + done.stderr
+        assert not [d for d in audit_socket.datagrams(expected=2) if seeded["raw_key"] in d]
+
+    def test_a_piped_wrong_key_is_refused_before_the_mint_is_recorded(
+        self, run_script, audit_socket, seeded
+    ):
+        """CR 1 at the entry point: the check runs before the mint, so a
+        refused rotation leaves no "api key minted" line for a rolled-back row."""
+        done = run_script(
+            "rotate_key.py",
+            "--tenant-id",
+            seeded["tenant_id"],
+            "--new-label",
+            "replacement",
+            "--revoke",
+            seeded["key_id"],
+            "--yes",
+            "--verify",
+            "http://127.0.0.1:1",
+            "--verify-old",
+            "-",
+            stdin=_old_key(),
+        )
+
+        assert done.returncode == REFUSED, done.stdout
+        assert "is not key" in done.stderr
+        audit_socket.assert_silent()
+
     def test_a_refused_run_records_nothing(self, run_script, audit_socket, seeded):
         """The last-key guard writes nothing to the database, so it must leave
         nothing on a channel an operator reads as a list of what happened."""
@@ -1063,3 +1381,80 @@ class TestAuditChannel:
         assert done.returncode == REFUSED, done.stdout
 
         audit_socket.assert_silent()
+
+
+class TestTheOldKeyIsTheOneBeingRevoked:
+    """A 401 proves only that the key presented is dead. Unless that key is
+    the one this run revokes, ``PASS old key rejected`` certifies nothing, so
+    a different key is refused before the write (CR 1, #163).
+    """
+
+    async def test_a_different_key_is_refused_and_nothing_is_written(
+        self, live_session, live_tenant
+    ):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+        doomed_id = str(doomed.id)
+
+        with pytest.raises(ValueError, match=doomed_id) as refused:
+            await apply(
+                live_session,
+                tenant_id=live_tenant,
+                revoke_id=doomed_id,
+                old_raw=(wrong := _old_key()),
+                dry_run=False,
+            )
+
+        assert wrong not in str(refused.value)
+        assert await _count(live_session, live_tenant) == 2
+
+    async def test_the_dry_run_refuses_it_too(self, live_session, live_tenant):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+
+        with pytest.raises(ValueError):
+            await apply(
+                live_session,
+                tenant_id=live_tenant,
+                revoke_id=str(doomed.id),
+                old_raw=_old_key(),
+                dry_run=True,
+            )
+
+    async def test_the_revoked_key_itself_is_accepted(self, live_session, live_tenant):
+        doomed, doomed_raw = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+
+        outcome = await apply(
+            live_session,
+            tenant_id=live_tenant,
+            revoke_id=str(doomed.id),
+            old_raw=doomed_raw,
+            dry_run=False,
+        )
+
+        assert outcome.revoked is not None
+        assert await _count(live_session, live_tenant) == 1
+
+    async def test_main_refuses_it_as_a_message(
+        self, factory, capsys, live_session, live_tenant, tmp_path
+    ):
+        doomed, _ = await mint(live_session, live_tenant, "doomed", "production")
+        await mint(live_session, live_tenant, "survivor", "production")
+        await live_session.commit()
+        path = tmp_path / "old.key"
+        path.write_text(wrong := _old_key())
+        argv = ["--tenant-id", live_tenant, "--revoke", str(doomed.id), "--yes"]
+        argv += ["--verify", "http://status:9000", "--verify-old", f"@{path}"]
+
+        code = await main(parse_args(argv))
+
+        captured = capsys.readouterr()
+        assert code == REFUSED
+        assert "is not key" in captured.err
+        assert "Nothing was written." in captured.err
+        assert wrong not in captured.err + captured.out
+        assert await _count(live_session, live_tenant) == 2

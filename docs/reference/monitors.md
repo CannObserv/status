@@ -93,7 +93,7 @@ The built-in wording is a fixed template with the facts passed as `variables`, s
 
 co-status delivers nothing itself (spec D5). Every alert is a `POST /api/v1/dispatch` to notifier from co-status's own tenant, through `src/core/alerting.py`:
 
-- **Which notifier is derived, not configured:** production sends to `notifier:9000`, development to `notifier:9001`, and `/health`'s `environment` is checked before sending. A co-status pointed at the wrong notifier refuses rather than inverting.
+- **Which notifier is derived, not configured:** production sends to `notifier:9000`, development to `notifier:9001`, and `/health`'s `environment` is checked before sending. A co-status pointed at the wrong notifier refuses rather than inverting. A `/health` that does not answer usably (a redirect, an empty body) names no environment, so it counts as unreachable, not as the wrong notifier: the check-in is recorded and sends nothing, and the sweep owes its alerts ([#165](https://github.com/CannObserv/status/issues/165)).
 - **A 202 is not a delivery** (notifier#70). `status` is logged when it is `failed` or `partial`. The sweep keeps it as `last_alert_status`, and the check-in on its event as `dispatch_status`, or `not_accepted` when notifier took nothing (see below).
 - **Missing, recovery and cleared notices carry deterministic idempotency keys**, so a pass that dies between sending and committing does not send twice. Reports carry none: a resend after `failed` must be a new dispatch.
 - **A check-in is always recorded and answered**, whatever notifier does, inside an 8-second budget below the consumers' 10-second timeout.

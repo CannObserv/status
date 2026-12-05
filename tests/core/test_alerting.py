@@ -38,6 +38,7 @@ from src.core.alerting import (
 )
 from src.core.models.monitor import Monitor
 from src.core.monitors import MonitorState
+from tests.conftest import UNUSABLE
 
 BASE = NOTIFIER_URLS["development"]
 NOW = datetime(2026, 9, 9, 12, 0, 0, tzinfo=UTC)
@@ -77,14 +78,6 @@ def _monitor(**overrides) -> Monitor:
     }
     fields.update(overrides)
     return Monitor(**fields)
-
-
-#: Answers notifier's SDK cannot use (#165): a redirect, say from a login
-#: page in front of the wrong address, and an empty 200.
-UNUSABLE = {
-    "redirect": {"status_code": 302, "headers": {"Location": "/login"}},
-    "empty 200": {"status_code": 200},
-}
 
 
 @pytest.fixture
@@ -201,6 +194,15 @@ class TestCheckEndpoint:
     async def test_an_unreachable_notifier_is_unavailable_not_mismatched(
         self, alerter, unreachable
     ):
+        with pytest.raises(NotifierUnavailable):
+            await alerter.check_endpoint()
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable_not_mismatched(
+        self, alerter, notifier, answer
+    ):
+        """A non-answer names no environment, so it cannot be a mismatch (#165)."""
+        notifier.get("/health").respond(**answer)
         with pytest.raises(NotifierUnavailable):
             await alerter.check_endpoint()
 
@@ -482,6 +484,12 @@ class TestCheckTemplate:
 
 class TestKnownChannelIds:
     async def test_an_unreachable_notifier_is_unavailable(self, alerter, unreachable):
+        with pytest.raises(NotifierUnavailable):
+            await alerter.known_channel_ids()
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_is_unavailable(self, alerter, notifier, answer):
+        notifier.get("/api/v1/channels").respond(**answer)
         with pytest.raises(NotifierUnavailable):
             await alerter.known_channel_ids()
 

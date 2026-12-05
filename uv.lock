@@ -185,7 +185,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.23,<2027" },
     { name = "fastapi", specifier = ">=0.115.0,<0.166" },
     { name = "httpx2", specifier = ">=2.16.2,<3" },
-    { name = "notifier-client", git = "https://github.com/CannObserv/notifier.git?subdirectory=clients%2Fpython&tag=v0.4.0" },
+    { name = "notifier-client", git = "https://github.com/CannObserv/notifier.git?subdirectory=clients%2Fpython&tag=v0.5.0" },
     { name = "pydantic", specifier = ">=2.14.2,<3" },
     { name = "python-json-logger", specifier = ">=4.0.0,<5" },
     { name = "python-ulid", specifier = ">=4.0.1,<5" },
@@ -605,8 +605,8 @@ wheels = [
 
 [[package]]
 name = "notifier-client"
-version = "0.4.0"
-source = { git = "https://github.com/CannObserv/notifier.git?subdirectory=clients%2Fpython&tag=v0.4.0#bcf042eb5a1a0df09fb1f1067905198c4c7c5b81" }
+version = "0.5.0"
+source = { git = "https://github.com/CannObserv/notifier.git?subdirectory=clients%2Fpython&tag=v0.5.0#a0b77aefba6a1c4ac4e856b035590151d3552d03" }
 dependencies = [
     { name = "attrs" },
     { name = "httpx2" },

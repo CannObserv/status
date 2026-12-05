@@ -19,7 +19,7 @@ from src.core.models import MonitorEvent
 from src.core.models.monitor import Monitor
 from src.core.monitors import MISSING_TITLE, EventKind, MonitorState
 from src.core.sweep import NOTICE_WINDOW, sweep_monitors
-from tests.conftest import CHANNELS
+from tests.conftest import CHANNELS, UNUSABLE
 
 NOW = datetime(2026, 9, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -764,3 +764,16 @@ class TestEndpointCheck:
         notifier.health.mock(side_effect=httpx2.ConnectError("refused"))
         report = await sweep_monitors(db_session, alerter, NOW)
         assert report.notifier_ok is False
+
+    @pytest.mark.parametrize("answer", UNUSABLE.values(), ids=UNUSABLE.keys())
+    async def test_an_unusable_answer_owes_the_alerts_and_does_not_fail_the_pass(
+        self, db_session, tenant, alerter, notifier, answer
+    ):
+        """A non-answer names no environment: unreachable, not mismatched (#165)."""
+        notifier.health.respond(**answer)
+        monitor = await _save(db_session, tenant)
+        report = await sweep_monitors(db_session, alerter, NOW)
+        assert report.notifier_ok is False
+        assert report.owed == [str(monitor.id)]
+        assert monitor.state == MonitorState.MISSING
+        assert not notifier.dispatch.called

@@ -244,6 +244,8 @@ class Alerter:
             health = await self._client.health()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier /health unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier /health answered unusably: {exc!r}") from exc
         theirs = health.get("environment")
         if theirs != self.environment:
             raise EndpointMismatch(
@@ -274,6 +276,8 @@ class Alerter:
             channels = await self._client.channels.list()
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier channels unreachable: {exc!r}") from exc
+        except NotifierError as exc:
+            raise NotifierUnavailable(f"notifier channels answered unusably: {exc!r}") from exc
         return {str(c.id) for c in channels}
 
     async def send(

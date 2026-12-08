@@ -121,6 +121,7 @@ class Heartbeat:
             "owed": len(report.owed),
             "undeliverable": len(report.undeliverable),
             "redelivered": len(report.redelivered),
+            "resent": sum(len(n) for n in report.resent.values()),
             "undelivered": len(report.undelivered),
             "undelivered_notices": sum(len(n) for n in report.undelivered_notices.values()),
         }

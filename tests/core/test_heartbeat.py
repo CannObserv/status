@@ -134,7 +134,12 @@ class TestSweepCompleted:
 
     async def test_the_sweep_ping_carries_the_counts_only(self, pings):
         await Heartbeat(KEY).sweep_completed(
-            _report(alerted=["01J1"], owed=[], redelivered={"01J2": "capped"})
+            _report(
+                alerted=["01J1"],
+                owed=[],
+                redelivered={"01J2": "capped"},
+                resent={"01J3": {"recovery": "succeeded", "cleared": "refused"}},
+            )
         )
         body = json.loads(pings.calls[0].request.content)
         assert body == {
@@ -143,6 +148,7 @@ class TestSweepCompleted:
             "owed": 0,
             "undeliverable": 0,
             "redelivered": 1,
+            "resent": 2,
             "undelivered": 0,
             "undelivered_notices": 0,
         }

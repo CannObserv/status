@@ -65,6 +65,7 @@ async def run_sweep(
             "owed": report.owed,
             "undeliverable": report.undeliverable,
             "redelivered": report.redelivered,
+            "resent": report.resent,
             "undelivered": report.undelivered,
             "undelivered_notices": report.undelivered_notices,
         },

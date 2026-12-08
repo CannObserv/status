@@ -165,9 +165,8 @@ async def sweep_monitors(
         status = monitor.last_alert_status
         if monitor.state == MonitorState.MISSING and status and status != DELIVERED:
             report.undelivered[str(monitor.id)] = status
-    report.undelivered_notices = await _undelivered_notices(
-        session, [m.id for m in monitors], now - NOTICE_WINDOW
-    )
+    notices = await _latest_notices(session, [m.id for m in monitors], now - NOTICE_WINDOW)
+    report.undelivered_notices = _undelivered_notices(notices)
 
     await session.flush()
     return report
@@ -232,10 +231,24 @@ async def _redeliver(
         report.redelivered[monitor_id] = delivery.status
 
 
-async def _undelivered_notices(
+@dataclass
+class _CheckinNotice:
+    """One monitor's latest check-in notice of one kind, as the pass read it."""
+
+    id: str
+    monitor_id: str
+    kind: str
+    at: datetime
+    status: str
+    #: The key it was sent under, and its copy while unresolved (#169).
+    key: str | None
+    copy: dict | None
+
+
+async def _latest_notices(
     session: AsyncSession, monitor_ids: list[str], since: datetime
-) -> dict[str, dict[str, str]]:
-    """Each monitor's latest owed notice of each kind after *since*, if undelivered.
+) -> list[_CheckinNotice]:
+    """Each monitor's latest owed notice of each kind after *since*.
 
     *monitor_ids* are the pass's enabled monitors: disabled ones are left
     out, as the missing alerts are. Naming them is also what lets Postgres
@@ -245,9 +258,17 @@ async def _undelivered_notices(
     owed nothing, or predates #19, so it does not hide one.
     """
     if not monitor_ids:
-        return {}
+        return []
     latest = (
-        select(MonitorEvent.monitor_id, MonitorEvent.kind, MonitorEvent.dispatch_status)
+        select(
+            MonitorEvent.id,
+            MonitorEvent.monitor_id,
+            MonitorEvent.kind,
+            MonitorEvent.at,
+            MonitorEvent.dispatch_status,
+            MonitorEvent.idempotency_key,
+            MonitorEvent.notice,
+        )
         .where(
             MonitorEvent.monitor_id.in_(monitor_ids),
             MonitorEvent.kind.in_(list(CHECKIN_NOTICES)),
@@ -257,10 +278,15 @@ async def _undelivered_notices(
         .ext(distinct_on(MonitorEvent.monitor_id, MonitorEvent.kind))
         .order_by(MonitorEvent.monitor_id, MonitorEvent.kind, MonitorEvent.at.desc())
     )
+    return [_CheckinNotice(*row) for row in (await session.execute(latest)).all()]
+
+
+def _undelivered_notices(notices: Sequence[_CheckinNotice]) -> dict[str, dict[str, str]]:
+    """Those of *notices* notifier did not deliver, by monitor and notice name."""
     found: dict[str, dict[str, str]] = {}
-    for monitor_id, kind, status in (await session.execute(latest)).all():
-        if status != DELIVERED:
-            found.setdefault(str(monitor_id), {})[CHECKIN_NOTICES[kind]] = status
+    for n in notices:
+        if n.status != DELIVERED:
+            found.setdefault(str(n.monitor_id), {})[CHECKIN_NOTICES[n.kind]] = n.status
     return found
 
 

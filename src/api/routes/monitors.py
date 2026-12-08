@@ -46,10 +46,12 @@ from src.core.alerting import recovery_key as build_recovery_key
 from src.core.logging import get_logger
 from src.core.models import MonitorEvent
 from src.core.models.monitor import NAME_UNIQUE, Monitor
+from src.core.models.monitor_event import COPY_FIELDS
 from src.core.monitors import (
     CheckinStatus,
     EventKind,
     MonitorState,
+    Notice,
     cleared_notification,
     deadline_for,
     opens_fault,
@@ -220,12 +222,28 @@ def _event(monitor: Monitor, kind: EventKind, at: datetime):
     return MonitorEvent(monitor_id=monitor.id, kind=kind, at=at)
 
 
-def _notice_event(monitor: Monitor, kind: EventKind, at: datetime, sent: DispatchOut | None):
+def _copy(notice: Notice) -> dict[str, Any]:
+    """*notice* as its event keeps it for the sweep's resend (#169), by name."""
+    return {field: getattr(notice, field) for field in COPY_FIELDS}
+
+
+def _notice_event(
+    monitor: Monitor,
+    kind: EventKind,
+    at: datetime,
+    sent: DispatchOut | None,
+    key: str | None = None,
+    notice: Notice | None = None,
+):
     """The event for a notice the check-in owed: what notifier did with it.
 
     With *sent*, its dispatch id and delivery status (#8). Without, it is
     ``not_accepted`` (#19), unless the monitor has no channels: then nothing
     was owed, as for the sweep's ``undeliverable``.
+
+    A keyed notice (recovery, cleared) keeps its *key* whenever one was owed,
+    and, while ``not_accepted``, a copy of *notice*: what the sweep resends it
+    with (#169). A report passes neither.
     """
     status = sent.status if sent else (NOT_ACCEPTED if monitor.channel_ids else None)
     return MonitorEvent(
@@ -234,6 +252,8 @@ def _notice_event(monitor: Monitor, kind: EventKind, at: datetime, sent: Dispatc
         at=at,
         dispatch_id=sent.id if sent else None,
         dispatch_status=status,
+        idempotency_key=key if status else None,
+        notice=_copy(notice) if notice and status == NOT_ACCEPTED else None,
     )
 
 
@@ -477,7 +497,11 @@ async def checkin(
             )
         if sent is not None:
             dispatches.append(sent)
-        session.add(_notice_event(monitor, EventKind.RECOVERED, now, sent))
+        session.add(
+            _notice_event(
+                monitor, EventKind.RECOVERED, now, sent, recovery_idempotency_key, recovery
+            )
+        )
 
     if previous_state == MonitorState.PENDING:
         session.add(_event(monitor, EventKind.FIRST_CHECKIN, now))
@@ -501,7 +525,9 @@ async def checkin(
             )
         if sent is not None:
             dispatches.append(sent)
-        session.add(_notice_event(monitor, EventKind.CLEARED, now, sent))
+        session.add(
+            _notice_event(monitor, EventKind.CLEARED, now, sent, cleared_idempotency_key, cleared)
+        )
         monitor.fault_since = None
         monitor.fault_key = None
 

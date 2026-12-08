@@ -112,6 +112,28 @@ async def test_the_line_names_the_undelivered_notices(
     assert line.undelivered_notices == {str(overdue_monitor.id): {"report": "partial"}}
 
 
+async def test_the_line_names_the_resent_notices(
+    db_session, overdue_monitor, alerter, notifier, caplog
+):
+    """What each resend of a notice notifier never took came to (#169)."""
+    db_session.add(
+        MonitorEvent(
+            monitor_id=overdue_monitor.id,
+            kind=EventKind.CLEARED,
+            at=datetime.now(UTC) - timedelta(hours=1),
+            dispatch_status="not_accepted",
+            idempotency_key=f"{overdue_monitor.id}:cleared:x",
+            notice={"title_template": "t", "body_template": "b", "variables": {}},
+        )
+    )
+    with caplog.at_level("INFO"):
+        await run_sweep(db_session, alerter)
+
+    (line,) = [r for r in caplog.records if r.message == "monitor sweep complete"]
+    assert line.resent == {str(overdue_monitor.id): {"cleared": "succeeded"}}
+    assert line.undelivered_notices == {}
+
+
 async def test_the_line_names_the_redeliveries(
     db_session, overdue_monitor, alerter, notifier, caplog
 ):

@@ -172,9 +172,10 @@ async def sweep_monitors(
     (#10), and resends each recovery or cleared notice notifier never took,
     under its key (``resent``, #169). It also reports what did not reach anyone:
     each missing monitor's last alert, if notifier accepted it and did not
-    deliver it (``undelivered``, #6), and each monitor's latest recovery and
-    report within :data:`NOTICE_WINDOW`, undelivered or never accepted, read
-    from ``monitor_events`` (``undelivered_notices``, #8, #19).
+    deliver it (``undelivered``, #6), and each monitor's latest recovery,
+    report and cleared notice within :data:`NOTICE_WINDOW`, undelivered or
+    never accepted, read from ``monitor_events`` (``undelivered_notices``,
+    #8, #19).
     """
     now = now or datetime.now(UTC)
     started = monotonic()

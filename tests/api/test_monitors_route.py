@@ -29,7 +29,7 @@ from src.core.alerting import cleared_key, recovery_key
 from src.core.api_keys import mint
 from src.core.models import MonitorEvent, Tenant
 from src.core.models.monitor import Monitor
-from src.core.monitors import CLEARED_TITLE, RECOVERY_TITLE
+from src.core.monitors import CLEARED_BODY, CLEARED_TITLE, RECOVERY_BODY, RECOVERY_TITLE
 from tests.conftest import CHANNELS, UNUSABLE
 
 HEADER = "X-API-Key"
@@ -1627,6 +1627,127 @@ class TestNotAccepted:
         await _checkin(api, headers, monitor)
         (first,) = await _events(db_session, monitor["id"])
         assert (first.kind, first.dispatch_status) == ("first_checkin", None)
+
+
+def _last_sent(notifier) -> dict:
+    """The last ``/dispatch`` body notifier received, answered or not."""
+    return json.loads(notifier.dispatch.calls.last.request.content)
+
+
+def _copy_of(sent: dict) -> dict:
+    """The notice as #169 keeps it: what ``/dispatch`` was given, less routing."""
+    return {k: sent[k] for k in ("title_template", "body_template", "variables")}
+
+
+class TestTheNoticeKeptForResending:
+    """A recovery or cleared notice keeps its key, and, while notifier never
+    took it, a copy of itself: what the sweep resends it with (#169)."""
+
+    @pytest.mark.parametrize("fail", NOT_TAKEN)
+    async def test_a_recovery_notifier_never_took_keeps_its_key_and_copy(
+        self, api, headers, monitor, notifier, db_session, fail
+    ):
+        await _make_missing(db_session, monitor["id"])
+        expected_key = recovery_key(await _row(db_session, monitor["id"]))
+        fail(notifier)
+
+        await _checkin(api, headers, monitor)
+
+        recovered = (await _events(db_session, monitor["id"]))[-1]
+        assert (recovered.kind, recovered.dispatch_status) == ("recovered", "not_accepted")
+        assert recovered.idempotency_key == expected_key
+        assert recovered.notice["title_template"] == RECOVERY_TITLE
+        assert recovered.notice["body_template"] == RECOVERY_BODY
+        assert recovered.notice["variables"]["name"] == monitor["name"]
+        assert set(recovered.notice["variables"]) == {"name", "silence", "cadence", "last_checkin"}
+
+    async def test_a_refused_cleared_notice_keeps_what_was_sent(
+        self, api, headers, monitor, notifier, db_session
+    ):
+        await _checkin(api, headers, monitor, status="alert")
+        notifier.refusing("cleared")
+
+        await _checkin(api, headers, monitor, status="ok")
+
+        sent = _last_sent(notifier)
+        cleared = (await _events(db_session, monitor["id"]))[-1]
+        assert (cleared.kind, cleared.dispatch_status) == ("cleared", "not_accepted")
+        assert cleared.idempotency_key == sent["idempotency_key"]
+        assert cleared.notice == _copy_of(sent)
+        assert cleared.notice["title_template"] == CLEARED_TITLE
+        assert cleared.notice["body_template"] == CLEARED_BODY
+
+    async def test_a_cleared_notice_cut_off_by_the_budget_keeps_its_copy(
+        self, api, headers, monitor, notifier, db_session, monkeypatch
+    ):
+        """2026-12-05's incident: notifier took it, and answered too late."""
+        await _checkin(api, headers, monitor, status="alert")
+        monkeypatch.setattr(alerting, "REQUEST_BUDGET_SECONDS", 0.05)
+
+        async def slow(request):
+            await asyncio.sleep(1)
+            return httpx2.Response(202)
+
+        notifier.dispatch.mock(side_effect=slow)
+        await _checkin(api, headers, monitor, status="ok")
+
+        sent = _last_sent(notifier)
+        cleared = (await _events(db_session, monitor["id"]))[-1]
+        assert (cleared.kind, cleared.dispatch_status) == ("cleared", "not_accepted")
+        assert cleared.idempotency_key == sent["idempotency_key"]
+        assert cleared.notice == _copy_of(sent)
+
+    async def test_a_delivered_notice_keeps_its_key_and_no_copy(
+        self, api, headers, monitor, notifier, db_session
+    ):
+        await _make_missing(db_session, monitor["id"])
+        await _checkin(api, headers, monitor, status="alert")
+        await _checkin(api, headers, monitor, status="ok")
+
+        events = {e.kind: e for e in await _events(db_session, monitor["id"])}
+        sent = {d["metadata"]["reason"]: d for d in notifier.dispatched()}
+        for kind, reason in (("recovered", "recovered"), ("cleared", "cleared")):
+            assert events[kind].dispatch_status == "succeeded"
+            assert events[kind].idempotency_key == sent[reason]["idempotency_key"]
+            assert events[kind].notice is None
+
+    @pytest.mark.parametrize("fail", [None, _refused])
+    async def test_a_report_keeps_neither(self, api, headers, monitor, notifier, db_session, fail):
+        """No key, and its variables are the consumer's (D9)."""
+        if fail:
+            fail(notifier)
+        await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert alert.kind == "alert"
+        assert (alert.idempotency_key, alert.notice) == (None, None)
+
+    async def test_a_monitor_with_no_channels_keeps_neither(
+        self, api, headers, notifier, db_session
+    ):
+        """Nothing was owed, so there is nothing to resend."""
+        created = await _create(api, headers, channel_ids=[])
+        await _make_missing(db_session, created["id"])
+        await _checkin(api, headers, created)
+        recovered = (await _events(db_session, created["id"]))[-1]
+        assert (recovered.kind, recovered.dispatch_status) == ("recovered", None)
+        assert (recovered.idempotency_key, recovered.notice) == (None, None)
+
+    async def test_without_a_notifier_key_the_notice_is_kept_for_the_sweep(
+        self, client, headers, alerter, db_session
+    ):
+        app.dependency_overrides[get_alerter] = lambda: alerter
+        created = await _create(client, headers)
+        await _make_missing(db_session, created["id"])
+        expected_key = recovery_key(await _row(db_session, created["id"]))
+        app.dependency_overrides[get_alerter] = lambda: None
+        try:
+            await _checkin(client, headers, created)
+        finally:
+            app.dependency_overrides.pop(get_alerter, None)
+        recovered = (await _events(db_session, created["id"]))[-1]
+        assert (recovered.kind, recovered.dispatch_status) == ("recovered", "not_accepted")
+        assert recovered.idempotency_key == expected_key
+        assert recovered.notice["title_template"] == RECOVERY_TITLE
 
 
 async def _notice(db_session, monitor_id: str, kind: str, status: str | None, ago: timedelta):

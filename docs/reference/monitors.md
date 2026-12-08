@@ -123,7 +123,7 @@ co-status delivers nothing itself (spec D5). Every alert is a `POST /api/v1/disp
 - **Only while still true:** no recovery once the monitor is missing again, no cleared notice once a new fault is open.
 - **Within 24 hours, enabled monitors only, after the pass's alerts and redeliveries, while `/health` answers, inside their 45 s window.** Every pass drops copies older than 24 hours; the key stays.
 - Never a report (no key; its `variables` are the consumer's), nor a notice notifier took and failed: [#175](https://github.com/CannObserv/status/issues/175).
-- The journal line's `resent`: `{monitor id: {"recovery" | "cleared": status}}`, or `refused` / `ended` when nothing came back to record. The `co-status-sweep` ping body carries the count.
+- The journal line's `resent`: `{monitor id: {"recovery" | "cleared": status}}`, or `refused` / `ended` when nothing came back to record. The `co-status-sweep` ping body carries the count, `refused` and `ended` included.
 
 **A timer, not a task in the API process**, and **`TimeoutStartSec` is not decoration**: both for notifier's reasons (its monitors.md § The sweep).
 

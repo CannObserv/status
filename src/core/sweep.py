@@ -187,10 +187,12 @@ async def sweep_monitors(
         status = monitor.last_alert_status
         if monitor.state == MonitorState.MISSING and status and status != DELIVERED:
             report.undelivered[str(monitor.id)] = status
-    notices = await _latest_notices(session, [m.id for m in monitors], now - NOTICE_WINDOW)
+    since = now - NOTICE_WINDOW
+    notices = await _latest_notices(session, [m.id for m in monitors], since)
     if report.notifier_ok:
         await _resend_notices(session, alerter, monitors, notices, report, started)
     report.undelivered_notices = _undelivered_notices(notices)
+    await _expire_copies(session, since)
 
     await session.flush()
     return report
@@ -413,6 +415,18 @@ async def _end(
     )
     notice.copy = None
     _note_resent(report, notice, outcome)
+
+
+async def _expire_copies(session: AsyncSession, since: datetime) -> None:
+    """Drop every notice's copy from *since* back (#169 R10), enabled monitor
+    or not: those never resolved, superseded, or a disabled monitor's. A copy
+    lives no longer than its notice is reported."""
+    await session.execute(
+        update(MonitorEvent)
+        .where(MonitorEvent.notice.is_not(None), MonitorEvent.at <= since)
+        .values(notice=null())
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _note_resent(report: SweepReport, notice: _CheckinNotice, outcome: str) -> None:

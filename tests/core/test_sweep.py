@@ -1163,6 +1163,42 @@ class TestTheResentNotice:
         assert await _events(db_session, monitor) == []
 
 
+class TestTheExpiredCopy:
+    """A copy lives as long as the notice is reported, at most (#169 R10):
+    every pass drops those older than the window, whatever became of them."""
+
+    @pytest.mark.parametrize("enabled", [True, False], ids=["enabled", "disabled"])
+    @pytest.mark.parametrize("reachable", [True, False], ids=["reachable", "unreachable"])
+    async def test_one_past_the_window_is_dropped(
+        self, db_session, tenant, alerter, notifier, enabled, reachable
+    ):
+        monitor = await _quiet(db_session, tenant, enabled=enabled)
+        event = await _owed(db_session, monitor, at=NOW - NOTICE_WINDOW)
+        if not reachable:
+            notifier.health.mock(side_effect=httpx2.ConnectError("refused"))
+
+        await sweep_monitors(db_session, alerter, NOW)
+
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_status, event.notice) == (NOT_ACCEPTED, None)
+        assert event.idempotency_key is not None
+        assert not notifier.dispatch.called
+
+    async def test_a_superseded_one_is_kept_until_the_window_ends(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        at = NOW - timedelta(hours=3)
+        event = await _owed(db_session, monitor, at=at)
+        await _notice(db_session, monitor, EventKind.RECOVERED, "succeeded")
+
+        await sweep_monitors(db_session, alerter, NOW)
+        assert (await _fresh(db_session, event)).notice == COPY
+
+        await sweep_monitors(db_session, alerter, at + NOTICE_WINDOW)
+        assert (await _fresh(db_session, event)).notice is None
+
+
 class TestEndpointCheck:
     async def test_a_notifier_in_the_other_environment_fails_the_pass(
         self, db_session, tenant, alerter, notifier

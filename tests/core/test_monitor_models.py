@@ -150,6 +150,46 @@ class TestMonitorEvent:
                 )
                 await db_session.flush()
 
+    async def test_keeps_a_notices_key_and_its_copy(self, db_session, tenant):
+        """What the sweep resends a notice notifier never took with (#169): its
+        key for good, and the notice itself while it is unresolved."""
+        monitor = await _monitor(db_session, tenant)
+        notice = {"title_template": "t", "body_template": "b", "variables": {"name": "n"}}
+        event = MonitorEvent(
+            monitor_id=monitor.id,
+            kind=EventKind.CLEARED,
+            at=datetime.now(UTC),
+            dispatch_status="not_accepted",
+            idempotency_key=f"{monitor.id}:cleared:2026-12-05T09:00:00.000000Z",
+            notice=notice,
+        )
+        db_session.add(event)
+        await db_session.flush()
+        await db_session.refresh(event)
+        assert event.idempotency_key.endswith(":cleared:2026-12-05T09:00:00.000000Z")
+        assert event.notice == notice
+
+    async def test_starts_with_no_key_and_no_copy(self, db_session, tenant):
+        monitor = await _monitor(db_session, tenant)
+        event = MonitorEvent(monitor_id=monitor.id, kind=EventKind.IMPORTED, at=datetime.now(UTC))
+        db_session.add(event)
+        await db_session.flush()
+        assert (event.idempotency_key, event.notice) == (None, None)
+
+    async def test_expiring_copies_is_one_index_scan(self, db_session):
+        """Every pass nulls the copies older than the window (#169 R10); the
+        index holds only rows that still have one, so it is nearly empty."""
+        indexdef = (
+            await db_session.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE indexname = 'ix_monitor_events_notice_copy'"
+                )
+            )
+        ).scalar_one()
+        assert "(at)" in indexdef
+        assert "WHERE (notice IS NOT NULL)" in indexdef
+
     async def test_carries_no_variables(self):
         """History records that something happened, never what a consumer
         reported (spec D9): a public status page is built on these rows."""

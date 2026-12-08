@@ -8,11 +8,19 @@ and the import that began the record. Not every check-in — that would be
 These rows are what future uptime figures and incident lists are built from,
 and a history not recorded now cannot be rebuilt later. They never carry a
 consumer's ``variables``: a public status page will be built on this table.
+A recovery or cleared notice notifier never took keeps a copy of itself
+(``notice``, #169), but that is co-status's own wording and facts, and only
+for :data:`~src.core.sweep.NOTICE_WINDOW`.
+
+Append-only, with one exception (#169): the sweep resends such a notice under
+its key, and records notifier's answer on the event in place, so that the
+notice reads as what it was, at the time it was owed.
 """
 
 from datetime import datetime
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.core.models.base import Base, ULIDType, generate_ulid
@@ -52,6 +60,13 @@ class MonitorEvent(Base):
             "at",
             postgresql_where=text("dispatch_status IS NOT NULL"),
         ),
+        # The copies the sweep expires once past the window (#169): nearly
+        # always empty, so every pass's expiry costs one tiny scan.
+        Index(
+            "ix_monitor_events_notice_copy",
+            "at",
+            postgresql_where=text("notice IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(ULIDType, primary_key=True, default=generate_ulid)
@@ -78,7 +93,20 @@ class MonitorEvent(Base):
     #:
     #: A ``missing`` event keeps what the first send returned. A redelivery
     #: (#10) updates the monitor's ``last_alert_status``, never this row.
+    #: A recovery or cleared notice left ``not_accepted`` is the one row
+    #: rewritten: the sweep resends it and records notifier's dispatch here
+    #: (#169).
     #:
     #: The sweep surfaces a check-in notice whose status is not ``succeeded``,
     #: and the API serves each monitor's latest of each kind to its owner (#20).
     dispatch_status: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: The idempotency key a recovery or cleared notice was sent under, on
+    #: every such event that owed one, and kept (#169). Never on a report,
+    #: which has none.
+    idempotency_key: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: The notice itself, ``{title_template, body_template, variables}``, while
+    #: it is ``not_accepted`` and may still be resent (#169). Nulled once
+    #: notifier answers a resend, refuses one, or the monitor has moved on,
+    #: and in any case once the event is older than ``NOTICE_WINDOW``.
+    #: co-status's built-in wording and facts, never a consumer's.
+    notice: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)

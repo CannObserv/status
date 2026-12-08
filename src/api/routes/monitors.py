@@ -13,7 +13,6 @@ rendered or delivered here, and never at the cost of the check-in itself (spec
 § The check-in). The absence half runs from a systemd timer, not this process.
 """
 
-from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
@@ -47,6 +46,7 @@ from src.core.alerting import recovery_key as build_recovery_key
 from src.core.logging import get_logger
 from src.core.models import MonitorEvent
 from src.core.models.monitor import NAME_UNIQUE, Monitor
+from src.core.models.monitor_event import COPY_FIELDS
 from src.core.monitors import (
     CheckinStatus,
     EventKind,
@@ -222,6 +222,11 @@ def _event(monitor: Monitor, kind: EventKind, at: datetime):
     return MonitorEvent(monitor_id=monitor.id, kind=kind, at=at)
 
 
+def _copy(notice: Notice) -> dict[str, Any]:
+    """*notice* as its event keeps it for the sweep's resend (#169), by name."""
+    return {field: getattr(notice, field) for field in COPY_FIELDS}
+
+
 def _notice_event(
     monitor: Monitor,
     kind: EventKind,
@@ -248,7 +253,7 @@ def _notice_event(
         dispatch_id=sent.id if sent else None,
         dispatch_status=status,
         idempotency_key=key if status else None,
-        notice=asdict(notice) if notice and status == NOT_ACCEPTED else None,
+        notice=_copy(notice) if notice and status == NOT_ACCEPTED else None,
     )
 
 

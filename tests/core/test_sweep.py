@@ -1094,6 +1094,35 @@ class TestTheResentNotice:
         assert not notifier.dispatch.called
         assert report.resent == {}
 
+    async def test_a_copy_with_more_than_send_takes_is_still_resent(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """Written by a later release whose notice grew a field: a copy is read
+        by name, so the field is left behind rather than failing every pass."""
+        monitor = await _quiet(db_session, tenant)
+        event = await _owed(db_session, monitor, copy={**COPY, "severity": "high"})
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        (sent,) = notifier.dispatched()
+        assert "severity" not in sent
+        assert {k: sent[k] for k in COPY} == COPY
+        assert (await _fresh(db_session, event)).dispatch_status == "succeeded"
+        assert report.resent == {str(monitor.id): {"recovery": "succeeded"}}
+
+    async def test_a_copy_it_cannot_read_ends_it(self, db_session, tenant, alerter, notifier):
+        """Nothing to send: ended, and reported until the window ends, not a
+        failed pass every 60 s."""
+        monitor = await _quiet(db_session, tenant)
+        event = await _owed(db_session, monitor, copy={"title_template": "t"})
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert not notifier.dispatch.called
+        assert (await _fresh(db_session, event)).notice is None
+        assert report.resent == {str(monitor.id): {"recovery": "refused"}}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": NOT_ACCEPTED}}
+
     async def test_the_oldest_goes_first_and_a_recovery_before_its_cleared(
         self, db_session, tenant, alerter, notifier
     ):

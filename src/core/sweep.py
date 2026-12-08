@@ -67,6 +67,7 @@ from src.core.alerting import (
 from src.core.logging import get_logger
 from src.core.models import MonitorEvent
 from src.core.models.monitor import Monitor
+from src.core.models.monitor_event import COPY_FIELDS
 from src.core.monitors import (
     EventKind,
     MonitorState,
@@ -377,9 +378,19 @@ async def _resend(
     """
     extra = {"monitor_id": str(monitor.id), "event_id": str(notice.id), "kind": notice.kind}
     try:
+        # By name, never ``**copy``: a field a later release adds to a notice
+        # must not fail every pass for a day.
+        title, body, variables = (notice.copy[k] for k in COPY_FIELDS)
+    except KeyError as exc:
+        logger.error(f"{notice.kind} notice for {monitor.name} has no {exc} to resend", extra=extra)
+        await _end(session, notice, report, REFUSED)
+        return
+    try:
         delivery = await within_budget(
             alerter.send(
-                **notice.copy,
+                title_template=title,
+                body_template=body,
+                variables=variables,
                 channel_ids=list(monitor.channel_ids),
                 idempotency_key=notice.key,
                 metadata={"monitor_id": str(monitor.id), "reason": str(notice.kind)},

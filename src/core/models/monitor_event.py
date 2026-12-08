@@ -39,6 +39,11 @@ EVENT_KINDS = (
     "cleared",
 )
 
+#: What ``notice`` holds, by name: the check-in writes these and the sweep
+#: reads them (#169). Never ``**`` a copy: a field a later release adds must
+#: not reach an older ``Alerter.send``.
+COPY_FIELDS = ("title_template", "body_template", "variables")
+
 
 class MonitorEvent(Base):
     """One state change of one monitor."""

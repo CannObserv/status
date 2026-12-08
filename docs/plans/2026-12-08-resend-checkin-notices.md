@@ -1,7 +1,7 @@
 ---
 title: The sweep resends a recovery or cleared notice notifier never took (#169)
 date: 2026-12-08
-status: draft
+status: built — awaiting PR and merge
 ---
 
 # Resend a check-in notice notifier never took

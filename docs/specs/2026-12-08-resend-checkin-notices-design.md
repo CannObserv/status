@@ -1,6 +1,6 @@
 # Resend a check-in notice notifier never took
 
-**Status:** approved (2026-12-08)
+**Status:** accepted (2026-12-08)
 **Issue:** [#169](https://github.com/CannObserv/status/issues/169) (epic [#71](https://github.com/CannObserv/status/issues/71)). Brief: [#169 comment](https://github.com/CannObserv/status/issues/169#issuecomment-7521854055); review of it: [#169 comment](https://github.com/CannObserv/status/issues/169#issuecomment-7526213165).
 **Amends:** the sweep's "resends none of them" (`src/core/sweep.py` docstring; [monitors.md § the check-in's notices](../reference/monitors.md)). The check-in contract (D6) and D9 hold.
 **Plan:** [2026-12-08-resend-checkin-notices](../plans/2026-12-08-resend-checkin-notices.md)

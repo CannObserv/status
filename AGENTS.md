@@ -32,7 +32,7 @@ Python ≥3.12, uv, pytest, ruff, PostgreSQL 16, Alembic.
 |---|---|
 | `src/core/monitors.py` | Pure: deadlines, `should_alert` (incl. the owed-alert rule), `should_redeliver` and its schedule, `report_due` (one report per fault, #28), built-in wording as `Notice` (missing, recovered, cleared) |
 | `src/core/alerting.py` | **The only module that talks to notifier.** Endpoint check, idempotency keys (missing, recovered, cleared), `send()`, `redeliver()`, request `Budget` |
-| `src/core/sweep.py` | The pass that marks missing monitors and sends/owes their alerts; redelivers undelivered ones, spaced, until delivered or capped (#10); reports undelivered ones, the check-in's notices too, never-accepted ones included (#6, #8, #19) |
+| `src/core/sweep.py` | The pass that marks missing monitors and sends/owes their alerts; redelivers undelivered ones, spaced, until delivered or capped (#10); reports undelivered ones, the check-in's notices too, never-accepted ones included (#6, #8, #19); resends a recovery or cleared notice notifier never took, under its key, recording the answer on its event in place (#169) |
 | `src/core/heartbeat.py` | healthchecks.io pings after each production pass (#1), and the API's `/ready` (#13); never fails the sweep. `ping()` for any check |
 | `src/core/tls.py` | `trusted()`: certifi's roots alone. Every httpx2 call under `src/`/`scripts/` passes `verify=trusted()`, since httpx2 defaults to the OS store, which trusts roots certifi dropped (#58, #125); `tests/ci/test_trust_store.py` |
 | `src/core/drift.py` | Does live lag `origin/main` in code that runs? GitHub, unauthenticated; hourly `status-drift.timer` → `co-status-drift` (#12) |

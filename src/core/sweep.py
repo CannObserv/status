@@ -27,9 +27,18 @@ The check-in path's notices, recovery, report and cleared (#28), have no
 pass of their own (#8). The route keeps each one's status on its
 ``monitor_events`` row, ``not_accepted`` when notifier never took it (#19),
 and every pass here reports the latest of each kind that did not succeed,
-until a later one of that kind does or :data:`NOTICE_WINDOW` ends. The sweep
-resends none of them; a report nobody heard is resent by the fault's next
-``alert`` check-in (#28).
+until a later one of that kind does or :data:`NOTICE_WINDOW` ends. A report
+nobody heard is resent by the fault's next ``alert`` check-in (#28).
+
+A recovery or cleared notice notifier never took is resent from here (#169),
+under the key the check-in sent it with, from the copy its event keeps. When
+the first send landed, notifier looks the key up and hands back that
+dispatch; when it did not, the notice goes out late. Either way the answer is
+recorded on the event itself, the one row ``monitor_events`` rewrites, and
+the notice leaves ``undelivered_notices`` in that pass. A refusal ends it, as
+does the monitor moving on (missing again, or a new fault open), and so does
+the window: every pass drops the copies older than it. Like redeliveries,
+only after the pass's alerts and within :data:`REDELIVERY_WINDOW`.
 """
 
 from collections.abc import Sequence
@@ -159,7 +168,8 @@ async def sweep_monitors(
     state describes the consumer, not our luck reaching notifier.
 
     Then it redelivers each missing alert notifier did not deliver, once due
-    (#10). It also reports, without sending anything, what did not reach anyone:
+    (#10), and resends each recovery or cleared notice notifier never took,
+    under its key (``resent``, #169). It also reports what did not reach anyone:
     each missing monitor's last alert, if notifier accepted it and did not
     deliver it (``undelivered``, #6), and each monitor's latest recovery and
     report within :data:`NOTICE_WINDOW`, undelivered or never accepted, read

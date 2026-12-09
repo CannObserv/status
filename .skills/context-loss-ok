@@ -10,4 +10,6 @@ docs/DEPLOYMENT.md :: retarget :: **Pushed is not deployed, and an hourly check 
 docs/DEPLOYMENT.md :: retarget :: Units are not part of this check: every deploy installs them, so they drift only between deploys, by hand edits ([§ Units](#units)).
 docs/DEPLOYMENT.md :: retarget :: **The production sweep asks `http://status:9000/ready` after every pass** and pings healthchecks.io's `co-status-api` with the answer (#13, [monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)).
 AGENTS.md :: tighten :: 2. **`.env`** (repo root, git-ignored) — `TEST_DATABASE_URL`, `DEV_DATABASE_URL`, `GH_TOKEN` (two SessionStart hooks read it, #92). Never commit it. For pytest, hand-run servers and `gh`; no unit reads it.
+docs/RUNBOOK.md :: retarget :: # The healthchecks.io ping key (#1), production sweep only; § Watching
+docs/RUNBOOK.md :: retarget :: # co-status. Absent, the sweep runs unwatched rather than not at all.
 # @run end

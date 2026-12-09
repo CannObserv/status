@@ -19,6 +19,11 @@ DOCS = [
     "README.md",
     "docs/RUNBOOK.md",
     "docs/reference/monitors.md",
+    # Split out of the four above by the 2026-12-09 context curation; what
+    # they took was watched there, so it is watched here.
+    "docs/WATCHING.md",
+    "docs/TESTING.md",
+    "docs/SKILLS.md",
     # Not prose, and the most-read copy of the recipe there is: it is the
     # error message a developer meets at the moment they need it. It carried
     # the unguarded form until b24f4a0 while this list watched five files

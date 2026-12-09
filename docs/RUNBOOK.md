@@ -69,7 +69,7 @@ cd /home/exedev/status && scripts/deploy.sh --no-restart
 # are started by the timers. Every later deploy installs unit edits itself.
 sudo systemctl enable --now status status-dev
 sudo systemctl enable --now status-sweep.timer status-sweep-dev.timer
-# The drift check (#12), production only; § Watching co-status first.
+# The drift check (#12), production only; docs/WATCHING.md's healthchecks.io setup first.
 sudo systemctl enable --now status-drift.timer
 
 # Memory reservation. Values are notifier's (notifier#74, #85) as a starting
@@ -136,7 +136,7 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 
 **`not_accepted`** in `undelivered_notices` means notifier never took the notice, so there is no dispatch and no rendered text ([#19](https://github.com/CannObserv/status/issues/19)). The reason is in the API's journal at that time: `journalctl -u status | grep -E 'not accepted|not sending|cannot check|no notifier key'`. Fix that first (an outage, a revoked key, deleted channels). The report's `variables` survive only as the monitor's `last_variables`, and only until its next check-in; events never keep them (D9).
 
-**healthchecks.io watches the sweep, the API and what is deployed** ([monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)). An alert from it means:
+**healthchecks.io watches the sweep, the API and what is deployed** ([WATCHING.md](WATCHING.md)). An alert from it means:
 
 | Check down | Look at |
 |---|---|
@@ -156,34 +156,7 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 
 ## Watching co-status: healthchecks.io
 
-Org account, free plan (#1, #13). Set up once:
-
-1. Create four checks: slugs **`co-status-sweep`**, **`notifier-reachable`** and **`co-status-api`**, **period 1 minute, grace 5 minutes**: that absorbs `OnBootSec=2min` and `TimeoutStartSec=120` without flapping. And **`co-status-drift`** (#12), **period 1 hour, grace 2 hours**: hourly runs, and GitHub refusing for a run or two. Create a check before deploying the sweep that pings it: until it exists, every ping to it answers 404 and the sweep warns on every pass.
-2. Attach the project's email and Slack integrations to all four. Never route them through notifier: it is one of the things being watched.
-3. Copy the project's **ping key** (project Settings → Ping key) into `/etc/status/hc-ping.key`, as under First-time setup. It is a credential: never in `.env`, a tracked file or a chat.
-4. Deploy (`scripts/deploy.sh` installs the unit, [DEPLOYMENT.md § Units](DEPLOYMENT.md#units)) and confirm:
-
-```bash
-sudo systemctl start status-sweep.service
-journalctl -u status-sweep -n 5 -o cat | grep -i healthchecks   # nothing: every ping answered OK
-```
-
-The sweep's three turn green in the dashboard within a minute. The drift check runs hourly from `status-drift.timer` (First-time setup); its first run, now:
-
-```bash
-sudo systemctl start status-drift.service
-journalctl -u status-drift -n 3 -o cat     # "drift check: live <build> is main", or how far behind
-```
-
-**Test an alert once.** It must reach email and Slack, and the next pass turns the check green again. The key goes to curl as config on stdin, so it never appears in `ps`:
-
-```bash
-sudo sh -c 'printf "url = https://hc-ping.com/%s/co-status-sweep/fail\n" "$(cat /etc/status/hc-ping.key)" | curl -fsS -X POST -K -'
-```
-
-**Rotating the key:** healthchecks.io → project Settings → Ping key → regenerate. Then rewrite the file; the next pass reads it, and no restart is needed.
-
-**The dev units are not watched**, by design (#13): no check, no `OnFailure=`. `scripts/deploy.sh` verifies `:9001` on every deploy. Otherwise, run `systemctl status status-dev status-sweep-dev`.
+Setting up the four checks, testing an alert, rotating the key: [WATCHING.md § Watching co-status: healthchecks.io](WATCHING.md#watching-co-status-healthchecksio).
 
 ## Cutover: moving one monitor from notifier
 

@@ -1,0 +1,13 @@
+# Lines a curation rewrote rather than moved: prove-no-loss.sh's warrants.
+# @run base=295a13ad2481
+AGENTS.md :: retarget :: - [docs/reference/monitors.md](docs/reference/monitors.md) — the dead-man's timer: model, API, what gets sent, the owed alert, who watches the sweep
+AGENTS.md :: retarget :: - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) — releases, `deploy.sh`, rollback, the schema check, health checks
+docs/RUNBOOK.md :: retarget :: # The drift check (#12), production only; § Watching co-status first.
+docs/RUNBOOK.md :: retarget :: **healthchecks.io watches the sweep, the API and what is deployed** ([monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)).
+docs/RUNBOOK.md :: retarget :: 3. Copy the project's **ping key** (project Settings → Ping key) into `/etc/status/hc-ping.key`, as under First-time setup.
+docs/RUNBOOK.md :: retarget :: The sweep's three turn green in the dashboard within a minute. The drift check runs hourly from `status-drift.timer` (First-time setup); its first run, now:
+docs/DEPLOYMENT.md :: retarget :: **Pushed is not deployed, and an hourly check says so** ([#12](https://github.com/CannObserv/status/issues/12), [monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)).
+docs/DEPLOYMENT.md :: retarget :: Units are not part of this check: every deploy installs them, so they drift only between deploys, by hand edits ([§ Units](#units)).
+docs/DEPLOYMENT.md :: retarget :: **The production sweep asks `http://status:9000/ready` after every pass** and pings healthchecks.io's `co-status-api` with the answer (#13, [monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)).
+AGENTS.md :: tighten :: 2. **`.env`** (repo root, git-ignored) — `TEST_DATABASE_URL`, `DEV_DATABASE_URL`, `GH_TOKEN` (two SessionStart hooks read it, #92). Never commit it. For pytest, hand-run servers and `gh`; no unit reads it.
+# @run end

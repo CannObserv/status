@@ -1,0 +1,2 @@
+# Counts judged by the 2026-12-09 curation.
+AGENTS.md :: enumerated :: Two env files, loaded in order by `scripts/load_env.sh`

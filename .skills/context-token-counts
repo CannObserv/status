@@ -1,0 +1,13 @@
+# <bytes> <tokens> <path> — per-file token calibration (#145)
+# Written by measure-context.sh --exact; regenerate rather than hand-edit.
+# The offline estimators prefer a file's own last exact measurement to the
+# repo-wide figure in .skills/context-token-ratio, falling back to it for a
+# file never counted exactly or since drifted far from the size recorded here.
+13796 5795 AGENTS.md
+24207 9300 docs/DEPLOYMENT.md
+22594 9421 docs/RUNBOOK.md
+1699 733 docs/SKILLS.md
+11172 4353 docs/SOCRATICODE.md
+1694 694 docs/TESTING.md
+12594 4751 docs/WATCHING.md
+24491 9090 docs/reference/monitors.md

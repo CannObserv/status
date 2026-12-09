@@ -36,8 +36,8 @@ sudo tee /etc/status/notifier-api.key >/dev/null <<< 'nk_...'       # production
 sudo install -m 400 -o root -g root /dev/null /etc/status/notifier-api-dev.key
 sudo tee /etc/status/notifier-api-dev.key >/dev/null <<< 'nk_...'   # development
 
-# The healthchecks.io ping key (#1), production sweep only; § Watching
-# co-status. Absent, the sweep runs unwatched rather than not at all.
+# The healthchecks.io ping key (#1), production sweep only;
+# docs/WATCHING.md. Absent, the sweep runs unwatched rather than not at all.
 sudo install -m 400 -o root -g root /dev/null /etc/status/hc-ping.key
 sudo tee /etc/status/hc-ping.key >/dev/null <<< '<ping-key>'
 

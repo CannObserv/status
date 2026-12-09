@@ -432,6 +432,7 @@ async def _resend(
             extra=extra,
         )
     else:
+        redeliver_at = delivery.redeliver_at(now)
         await session.execute(
             update(MonitorEvent)
             .where(MonitorEvent.id == notice.id, MonitorEvent.dispatch_status == NOT_ACCEPTED)
@@ -439,12 +440,12 @@ async def _resend(
                 dispatch_id=delivery.dispatch_id,
                 dispatch_status=delivery.status,
                 notice=null(),
-                redeliver_at=delivery.redeliver_at(now),
+                redeliver_at=redeliver_at,
             )
             .execution_options(synchronize_session=False)
         )
         notice.status, notice.copy = delivery.status, None
-        notice.dispatch_id, notice.redeliver_at = delivery.dispatch_id, delivery.redeliver_at(now)
+        notice.dispatch_id, notice.redeliver_at = delivery.dispatch_id, redeliver_at
         _note_resent(report, notice, delivery.status)
 
 

@@ -47,7 +47,7 @@ Add a nullable `monitor_events.redeliver_at`, plus a partial index on `at` where
    - Tests: `tests/core/test_heartbeat.py`, the sweep-script test, and an expiry test.
 7. **Docs.**
    - the `sweep.py` module and `sweep_monitors` docstrings;
-   - `docs/reference/monitors.md` (`:112`, `:117-127`, `:148`, `:157`);
+   - `docs/reference/monitors.md` (`:112`, `:117-127`, `:148`, `:157`; the last two since moved to `docs/WATCHING.md` by the context curation);
    - the AGENTS.md `sweep.py` row.
 8. **Dev-only migration rehearsal** against `status_dev`: upgrade, downgrade, upgrade. Then the full gate: `uv run pytest`, ruff, `pre-commit`.
 

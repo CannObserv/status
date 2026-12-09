@@ -1,7 +1,7 @@
 ---
 title: The sweep redelivers a recovery or cleared notice notifier accepted and did not deliver (#175)
 date: 2026-12-09
-status: draft
+status: built — awaiting PR and merge
 ---
 
 # Redeliver an accepted, undelivered check-in notice

@@ -125,13 +125,12 @@ co-status delivers nothing itself (spec D5). Every alert is a `POST /api/v1/disp
 - Never a report (no key; its `variables` are the consumer's). One that comes back `failed` or `partial` is recorded and left to the redelivery below.
 - The journal line's `resent`: `{monitor id: {"recovery" | "cleared": status}}`, or `refused` / `ended` when nothing came back to record. The `co-status-sweep` ping body carries the count, `refused` and `ended` included.
 
-**And one notifier took and did not deliver is redelivered** ([#175](https://github.com/CannObserv/status/issues/175), [spec addendum](../specs/2026-12-08-resend-checkin-notices-design.md#addendum-2026-12-09-redeliver-an-accepted-undelivered-notice-175)). A recovery or cleared notice that came back `failed` or `partial` is redelivered as a missing alert is (above): the same `/dispatch/{id}/redeliver`, the same spacing, the same 45 s window, after the resends.
-- **The schedule is the event's `redeliver_at`**, set wherever `failed` or `partial` is written: by the check-in, a resend, or a redelivery. A resend's replay can find a dispatch whose last attempt is hours old, and that is redelivered in the same pass. **Null means nothing is due.**
-- **A delivered redelivery writes `dispatch_status` on the original event**, the second in-place exception. The notice leaves `undelivered_notices`, and `notifier-reachable` clears, in that pass.
-- **A 409 (capped) or 404 (gone) ends it**, and so does the monitor moving on, as for a resend. Any other refusal, or no answer, leaves it due. Ended, it stays reported until a later notice of its kind is delivered or the 24 hours end.
-- **Within 24 hours, enabled monitors only, the latest of each kind, while `/health` answers.** Every pass drops schedules older than 24 hours.
-- **Never a report.** A `failed` one is resent by the fault's next `alert` (#28), and redelivering it too could notify twice. A `partial` one reached someone, which #28 counts as heard.
-- The journal line's `redelivered_notices`: `{monitor id: {"recovery" | "cleared": status}}`, or `capped` / `ended`. The `co-status-sweep` ping body carries its count. A 404 or another refusal is logged, not listed, as for `redelivered`.
+**And one notifier took and did not deliver is redelivered** ([#175](https://github.com/CannObserv/status/issues/175), [spec addendum](../specs/2026-12-08-resend-checkin-notices-design.md#addendum-2026-12-09-redeliver-an-accepted-undelivered-notice-175)): a `failed` or `partial` recovery or cleared notice, as a missing alert is (call, spacing, 409/404, window), after the resends, under the resends' limits (24 hours, latest of each kind, enabled, `/health` up). What differs:
+- **The schedule is the event's `redeliver_at`**, written with every `failed`/`partial` (check-in, resend, redelivery); null means nothing is due. A replayed resend can be due at once.
+- **The answer goes on the original event** (`dispatch_status`), the second in-place exception; delivered, it clears in that pass.
+- **The monitor moving on ends it too**, as for a resend; every pass drops schedules older than 24 hours.
+- **Never a report:** #28 resends a `failed` one, and counts a `partial` one as heard.
+- Journal: `redelivered_notices`, `{monitor id: {"recovery" | "cleared": status | "capped" | "ended"}}`; its count in the ping body.
 
 **A timer, not a task in the API process**, and **`TimeoutStartSec` is not decoration**: both for notifier's reasons (its monitors.md § The sweep).
 

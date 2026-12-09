@@ -505,6 +505,28 @@ class TestLatestAttempt:
         assert Delivery(dispatch=DispatchOut.from_dict(_dispatch("failed"))).latest_attempt is None
 
 
+class TestRedeliverAt:
+    """When to redeliver what notifier returned, if ever (#10, #175 R12):
+    one rule for a missing alert and a check-in notice alike."""
+
+    def test_never_once_delivered(self):
+        delivery = Delivery(dispatch=DispatchOut.from_dict(_dispatch("succeeded")))
+        assert delivery.redeliver_at(NOW) is None
+
+    def test_spaced_from_notifiers_newest_attempt(self):
+        record = _dispatch(
+            "failed",
+            attempts=[_attempt(1, "failed", 0, CHANNELS[0]), _attempt(2, "failed", 1, CHANNELS[0])],
+        )
+        delivery = Delivery(dispatch=DispatchOut.from_dict(record))
+        # Attempt 2 started 12:01; its delay is the second, 5 minutes.
+        assert delivery.redeliver_at(NOW) == datetime(2026, 9, 9, 12, 6, tzinfo=UTC)
+
+    def test_a_minute_from_now_when_notifier_listed_no_attempts(self):
+        delivery = Delivery(dispatch=DispatchOut.from_dict(_dispatch("partial")))
+        assert delivery.redeliver_at(NOW) == NOW + timedelta(minutes=1)
+
+
 class TestCheckTemplate:
     async def test_a_template_that_renders_passes(self, alerter, notifier):
         notifier.post("/api/v1/preview").respond(json={"title": "t", "body": "b"})

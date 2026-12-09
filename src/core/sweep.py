@@ -73,7 +73,6 @@ from src.core.monitors import (
     MonitorState,
     _as_utc,
     missing_notification,
-    redelivery_due,
     should_alert,
     should_redeliver,
 )
@@ -214,11 +213,7 @@ def _record_delivery(monitor: Monitor, delivery: Delivery, now: datetime) -> Non
     """Keep the dispatch and its status, and when to redeliver it, if ever."""
     monitor.last_alert_status = delivery.status
     monitor.last_alert_dispatch_id = delivery.dispatch_id
-    if delivery.status == DELIVERED:
-        monitor.last_alert_redeliver_at = None
-    else:
-        attempt, started_at = delivery.latest_attempt or (1, now)
-        monitor.last_alert_redeliver_at = redelivery_due(attempt, started_at)
+    monitor.last_alert_redeliver_at = delivery.redeliver_at(now)
 
 
 async def _redeliver_due(

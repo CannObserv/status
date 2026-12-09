@@ -36,6 +36,7 @@ from src.core.alerting import (
     Alerter,
     AlertNotAccepted,
     Budget,
+    Delivery,
     EndpointMismatch,
     NotifierUnavailable,
     TemplateRejected,
@@ -231,7 +232,7 @@ def _notice_event(
     monitor: Monitor,
     kind: EventKind,
     at: datetime,
-    sent: DispatchOut | None,
+    sent: Delivery | None,
     key: str | None = None,
     notice: Notice | None = None,
 ):
@@ -243,17 +244,20 @@ def _notice_event(
 
     A keyed notice (recovery, cleared) keeps its *key* whenever one was owed,
     and, while ``not_accepted``, a copy of *notice*: what the sweep resends it
-    with (#169). A report passes neither.
+    with (#169). Accepted and not delivered, it says when the sweep should
+    redeliver it (#175). A report passes neither: #28 resends one nobody
+    heard.
     """
     status = sent.status if sent else (NOT_ACCEPTED if monitor.channel_ids else None)
     return MonitorEvent(
         monitor_id=monitor.id,
         kind=kind,
         at=at,
-        dispatch_id=sent.id if sent else None,
+        dispatch_id=sent.dispatch_id if sent else None,
         dispatch_status=status,
         idempotency_key=key if status else None,
         notice=_copy(notice) if notice and status == NOT_ACCEPTED else None,
+        redeliver_at=sent.redeliver_at(at) if sent and key else None,
     )
 
 
@@ -357,7 +361,7 @@ async def _send(
     monitor: Monitor,
     reason: str,
     **dispatch: Any,
-) -> DispatchOut | None:
+) -> Delivery | None:
     """One dispatch within the request budget; ``None`` if notifier took none."""
     try:
         delivery = await budget.run(
@@ -377,7 +381,7 @@ async def _send(
             extra={"monitor_id": str(monitor.id), "reason": reason},
         )
         return None
-    return DispatchOut.from_sdk(delivery.dispatch)
+    return delivery
 
 
 def _fault_report_query(monitor_id: str, since: datetime) -> Select:
@@ -496,7 +500,7 @@ async def checkin(
                 idempotency_key=recovery_idempotency_key,
             )
         if sent is not None:
-            dispatches.append(sent)
+            dispatches.append(DispatchOut.from_sdk(sent.dispatch))
         session.add(
             _notice_event(
                 monitor, EventKind.RECOVERED, now, sent, recovery_idempotency_key, recovery
@@ -524,7 +528,7 @@ async def checkin(
                 idempotency_key=cleared_idempotency_key,
             )
         if sent is not None:
-            dispatches.append(sent)
+            dispatches.append(DispatchOut.from_sdk(sent.dispatch))
         session.add(
             _notice_event(monitor, EventKind.CLEARED, now, sent, cleared_idempotency_key, cleared)
         )
@@ -549,7 +553,7 @@ async def checkin(
                 metadata=body.metadata,
             )
         if sent is not None:
-            dispatches.append(sent)
+            dispatches.append(DispatchOut.from_sdk(sent.dispatch))
         session.add(_notice_event(monitor, EventKind.ALERT, now, sent))
     elif is_alert:
         session.add(_event(monitor, EventKind.ALERT, now))

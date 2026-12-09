@@ -1804,6 +1804,71 @@ def _served(body: dict, notice: str) -> tuple[datetime | None, str | None]:
     return (datetime.fromisoformat(at) if at else None, body[f"last_{notice}_status"])
 
 
+class TestTheNoticeKeptForRedelivering:
+    """A recovery or cleared notice notifier accepted and did not deliver
+    says when the sweep should redeliver it (#175 R12): seeded here, at the
+    write, as #10 seeds a missing alert's at the send."""
+
+    @pytest.mark.parametrize("status", ["failed", "partial"])
+    async def test_an_undelivered_recovery_is_due_a_minute_on(
+        self, api, headers, monitor, notifier, db_session, status
+    ):
+        await _make_missing(db_session, monitor["id"])
+        notifier.delivering(recovered=status)
+        before = datetime.now(UTC)
+        await _checkin(api, headers, monitor)
+        after = datetime.now(UTC)
+
+        recovered = (await _events(db_session, monitor["id"]))[-1]
+        assert (recovered.kind, recovered.dispatch_status) == ("recovered", status)
+        minute = timedelta(minutes=1)
+        assert before + minute <= recovered.redeliver_at <= after + minute
+
+    async def test_spaced_from_notifiers_newest_attempt(
+        self, api, headers, monitor, notifier, db_session
+    ):
+        await _checkin(api, headers, monitor, status="alert")
+        started = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=3)
+        notifier.attempting("failed", started - timedelta(minutes=1), started)
+
+        await _checkin(api, headers, monitor, status="ok")
+
+        cleared = (await _events(db_session, monitor["id"]))[-1]
+        assert (cleared.kind, cleared.dispatch_status) == ("cleared", "failed")
+        # Attempt 2's delay is the second, 5 minutes.
+        assert cleared.redeliver_at == started + timedelta(minutes=5)
+
+    async def test_the_response_is_unchanged(self, api, headers, monitor, notifier, db_session):
+        """D6: the check-in's answer carries notifier's record, nothing of ours."""
+        await _make_missing(db_session, monitor["id"])
+        notifier.delivering("failed")
+        response = await _checkin(api, headers, monitor)
+        (sent,) = response.json()["dispatches"]
+        assert "redeliver_at" not in sent
+        assert sent["status"] == "failed"
+
+    @pytest.mark.parametrize("fail", [None, *NOT_TAKEN])
+    async def test_a_delivered_or_never_taken_notice_is_not_due(
+        self, api, headers, monitor, notifier, db_session, fail
+    ):
+        await _make_missing(db_session, monitor["id"])
+        if fail:
+            fail(notifier)
+        await _checkin(api, headers, monitor)
+        recovered = (await _events(db_session, monitor["id"]))[-1]
+        assert recovered.kind == "recovered"
+        assert recovered.redeliver_at is None
+
+    @pytest.mark.parametrize("status", ["failed", "partial"])
+    async def test_a_report_is_never_due(self, api, headers, monitor, notifier, db_session, status):
+        """#28 resends a failed report; a partial one was heard (R14)."""
+        notifier.delivering(status)
+        await _checkin(api, headers, monitor, status="alert", variables={"source": "x"})
+        alert = (await _events(db_session, monitor["id"]))[-1]
+        assert (alert.kind, alert.dispatch_status) == ("alert", status)
+        assert alert.redeliver_at is None
+
+
 class TestNoticeStatus:
     """The owner sees what became of its last recovery and report (#20),
     as it sees ``last_alert_status`` for the missing alert (#6)."""

@@ -12,9 +12,13 @@ A recovery or cleared notice notifier never took keeps a copy of itself
 (``notice``, #169), but that is co-status's own wording and facts, and only
 for :data:`~src.core.sweep.NOTICE_WINDOW`.
 
-Append-only, with one exception (#169): the sweep resends such a notice under
-its key, and records notifier's answer on the event in place, so that the
-notice reads as what it was, at the time it was owed.
+Append-only, with two exceptions, both the sweep's, both so that the notice
+reads as what it was, at the time it was owed:
+
+- #169: it resends a notice notifier never took under its key, and records
+  notifier's answer on the event in place;
+- #175: it redelivers a recovery or cleared notice notifier accepted and did
+  not deliver (``redeliver_at``), and records the status in place.
 """
 
 from datetime import datetime
@@ -72,6 +76,13 @@ class MonitorEvent(Base):
             "at",
             postgresql_where=text("notice IS NOT NULL"),
         ),
+        # The schedules the sweep expires once past the window (#175): as
+        # above, nearly always empty.
+        Index(
+            "ix_monitor_events_redeliver",
+            "at",
+            postgresql_where=text("redeliver_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[str] = mapped_column(ULIDType, primary_key=True, default=generate_ulid)
@@ -97,10 +108,11 @@ class MonitorEvent(Base):
     #: - every other kind: nothing is ever sent.
     #:
     #: A ``missing`` event keeps what the first send returned. A redelivery
-    #: (#10) updates the monitor's ``last_alert_status``, never this row.
-    #: A recovery or cleared notice left ``not_accepted`` is the one row
-    #: rewritten: the sweep resends it and records notifier's dispatch here
-    #: (#169).
+    #: of a missing alert (#10) updates the monitor's ``last_alert_status``,
+    #: never this row. A recovery or cleared notice is rewritten, by the
+    #: sweep only: one left ``not_accepted`` gets the dispatch its resend
+    #: found (#169), and one ``failed`` or ``partial`` gets the status its
+    #: redelivery came back with (#175).
     #:
     #: The sweep surfaces a check-in notice whose status is not ``succeeded``,
     #: and the API serves each monitor's latest of each kind to its owner (#20).
@@ -115,3 +127,10 @@ class MonitorEvent(Base):
     #: and in any case once the event is older than ``NOTICE_WINDOW``.
     #: co-status's built-in wording and facts, never a consumer's.
     notice: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
+    #: When the sweep next redelivers this notice's dispatch (#175): set on a
+    #: recovery or cleared notice whenever ``failed`` or ``partial`` is
+    #: written here, by the check-in, a resend or a redelivery, spaced by
+    #: ``REDELIVERY_DELAYS`` from notifier's newest attempt. **Null means
+    #: nothing is due**: delivered, never accepted, a report, or ended by a
+    #: 409, a 404, the monitor moving on, or ``NOTICE_WINDOW`` passing.
+    redeliver_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

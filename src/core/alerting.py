@@ -35,7 +35,7 @@ from src.core.credentials import read_credential
 from src.core.db_safety import database_name, environment_label
 from src.core.logging import get_logger
 from src.core.models.monitor import Monitor
-from src.core.monitors import _as_utc, deadline_for
+from src.core.monitors import _as_utc, deadline_for, redelivery_due
 from src.core.utils import format_utc_iso
 
 logger = get_logger(__name__)
@@ -149,6 +149,18 @@ class Delivery:
         if not attempts:
             return None
         return max(a.attempt for a in attempts), max(a.started_at for a in attempts)
+
+    def redeliver_at(self, now: datetime) -> datetime | None:
+        """When the sweep should redeliver this dispatch, or ``None`` once delivered.
+
+        Spaced by ``REDELIVERY_DELAYS`` from notifier's newest attempt, or
+        from *now* as attempt 1 when it listed none. One rule for a missing
+        alert (#10) and a check-in notice (#175).
+        """
+        if self.status == DELIVERED:
+            return None
+        attempt, started_at = self.latest_attempt or (1, now)
+        return redelivery_due(attempt, started_at)
 
 
 def read_notifier_key(environ: Mapping[str, str] = os.environ) -> str:

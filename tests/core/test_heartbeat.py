@@ -139,6 +139,10 @@ class TestSweepCompleted:
                 owed=[],
                 redelivered={"01J2": "capped"},
                 resent={"01J3": {"recovery": "succeeded", "cleared": "refused"}},
+                redelivered_notices={
+                    "01J4": {"recovery": "succeeded", "cleared": "capped"},
+                    "01J5": {"cleared": "ended"},
+                },
             )
         )
         body = json.loads(pings.calls[0].request.content)
@@ -149,6 +153,7 @@ class TestSweepCompleted:
             "undeliverable": 0,
             "redelivered": 1,
             "resent": 2,
+            "redelivered_notices": 3,
             "undelivered": 0,
             "undelivered_notices": 0,
         }

@@ -122,6 +122,7 @@ class Heartbeat:
             "undeliverable": len(report.undeliverable),
             "redelivered": len(report.redelivered),
             "resent": sum(len(n) for n in report.resent.values()),
+            "redelivered_notices": sum(len(n) for n in report.redelivered_notices.values()),
             "undelivered": len(report.undelivered),
             "undelivered_notices": sum(len(n) for n in report.undelivered_notices.values()),
         }

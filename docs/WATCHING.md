@@ -1,6 +1,6 @@
 # Watching co-status
 
-What watches co-status from outside, what it checks, and how it is set up. What to do when one of its checks alerts: [RUNBOOK.md § Routine ops](RUNBOOK.md#routine-ops).
+What watches co-status, what it checks, and how it is set up. What to do when one of its checks alerts: [RUNBOOK.md § Routine ops](RUNBOOK.md#routine-ops).
 
 **The sweeps are the only thing watching for consumer silence; healthchecks.io watches the production one** (#1): checks `co-status-sweep` and `notifier-reachable`, key `LoadCredential=hc-ping-key:/etc/status/hc-ping.key` on `status-sweep.service` and `status-drift.service` only, with a `SetCredential=` fallback so a missing key never stops the sweep. Local check: `systemctl list-timers 'status-sweep*' status-drift.timer`.
 

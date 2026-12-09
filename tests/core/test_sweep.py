@@ -1243,7 +1243,10 @@ async def _undelivered_notice(
         at=at,
         dispatch_id=dispatch_id,
         dispatch_status=status,
-        idempotency_key=f"{monitor.id}:{kind}:{at.isoformat()}",
+        # A report has no key: the route never writes one (#169).
+        idempotency_key=f"{monitor.id}:{kind}:{at.isoformat()}"
+        if kind != EventKind.ALERT
+        else None,
         redeliver_at=redeliver_at,
     )
     db_session.add(event)

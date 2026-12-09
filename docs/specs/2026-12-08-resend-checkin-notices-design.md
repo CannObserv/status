@@ -1,6 +1,6 @@
 # Resend a check-in notice notifier never took
 
-**Status:** accepted (2026-12-08)
+**Status:** accepted (2026-12-08); amended 2026-12-09 by [§ Addendum: redeliver an accepted, undelivered notice](#addendum-2026-12-09-redeliver-an-accepted-undelivered-notice-175) (#175, R11–R16)
 **Issue:** [#169](https://github.com/CannObserv/status/issues/169) (epic [#71](https://github.com/CannObserv/status/issues/71)). Brief: [#169 comment](https://github.com/CannObserv/status/issues/169#issuecomment-7521854055); review of it: [#169 comment](https://github.com/CannObserv/status/issues/169#issuecomment-7526213165).
 **Amends:** the sweep's "resends none of them" (`src/core/sweep.py` docstring; [monitors.md § the check-in's notices](../reference/monitors.md)). The check-in contract (D6) and D9 hold.
 **Plan:** [2026-12-08-resend-checkin-notices](../plans/2026-12-08-resend-checkin-notices.md)
@@ -28,7 +28,7 @@ The slowness is notifier's (CannObserv/notifier#200). This spec covers co-status
 ## Non-goals
 
 - **Reports.** They have no key, and their variables are the consumer's, which events never keep (D9). A report nobody heard is still resent by the fault's next `alert` check-in (#28 F4).
-- **Accepted but undelivered** (`failed`/`partial` recovery or cleared, which has a dispatch id). `redeliver()` could retry it, as #10 does for missing alerts. It's a separate gap, with 0 cases so far. Out of scope; filed as a follow-up for the epic.
+- **Accepted but undelivered** (`failed`/`partial` recovery or cleared, which has a dispatch id). `redeliver()` could retry it, as #10 does for missing alerts. It's a separate gap, with 0 cases so far. Out of scope; filed as a follow-up for the epic. *Taken up by #175: see the addendum.*
 - **notifier's slowness.** CannObserv/notifier#200 covers it.
 - **Any change to notifier.** No lookup-by-key endpoint: a keyed POST already is one.
 
@@ -136,3 +136,44 @@ These change to match:
 - Migration revision id and message.
 - Test layout, as long as these four are covered through the respx `notifier` and `alerter` fixtures: a replay, a never-landed resend, a refusal, and a pass that dies between resend and commit.
 - Rehearse the migration on dev only (`status_dev`); never by hand against production.
+
+## Addendum 2026-12-09: redeliver an accepted, undelivered notice (#175)
+
+**Issue:** [#175](https://github.com/CannObserv/status/issues/175) (epic #71). Brief: [#175 comment](https://github.com/CannObserv/status/issues/175#issuecomment-7535227995); review of it: [#175 comment](https://github.com/CannObserv/status/issues/175#issuecomment-7553791008).
+**Replaces** R4 and the "Accepted but undelivered" non-goal above. R1–R3 and R5–R10 hold.
+**Plan:** [2026-12-09-redeliver-checkin-notices](../plans/2026-12-09-redeliver-checkin-notices.md)
+
+**Problem.** A recovery or cleared notice that notifier accepted but did not deliver (`failed` or `partial`, with a dispatch id) is never retried. It holds `notifier-reachable` down until a later notice of its kind is delivered or `NOTICE_WINDOW` ends. Since #169, a replay can also produce one: a resend whose first send had landed and failed. **How rare:** 0 such notices ever, as of 2026-12-08 (measured by the coordinator, prod, read-only; not re-measured). This is robustness for a case not yet seen.
+
+| # | Decision | Why |
+|---|---|---|
+| **R11** | **The spacing state is one nullable column, `monitor_events.redeliver_at` (`timestamptz`).** It is the time this notice's dispatch is next redelivered. **Null means nothing is due:** delivered, never accepted, ended, expired, or a kind that is never redelivered. | A monitor can have a recovery and a cleared notice outstanding at once, so the monitor row (#10's home for this) won't do. Asking notifier each pass (`GET /dispatch/{id}`) costs a call per notice per pass, and has no way to record "stop" after a 409. *Operator's call, 2026-12-09.* |
+| **R12** | **Seeded at the write, the way #10 is.** Every write that records `failed` or `partial` on a recovery or cleared event also sets `redeliver_at = redelivery_due(latest attempt)`, or `at` + 1 min when notifier listed no attempts. That means the check-in route's event, #169's resend, and each redelivery. `succeeded` sets it null. | It mirrors `_record_delivery`, which seeds `last_alert_redeliver_at` at the send. With one writer per answer, null never has to mean both "not yet seeded" and "ended". The route's change is internal: D6 freezes the check-in's request and response, not the event row. A replay is a lookup, not an attempt, so its newest attempt can be hours old, and the notice is then due at once. *Operator's call, 2026-12-09.* |
+| **R13** | **What ends it mirrors #10.** A 409 (capped) or a 404 (gone) nulls `redeliver_at`, and so does the monitor moving on (R2's `_moved_on`). Any other refusal, or notifier being unreachable, leaves it due. A delivered redelivery writes `dispatch_status` in place and nulls `redeliver_at`. The notice leaves `undelivered_notices`, and `notifier-reachable` clears, in that pass. Otherwise it stays reported until the window ends or a later notice of its kind is delivered. **Every pass also nulls `redeliver_at` on events older than `NOTICE_WINDOW`** (R10's expiry, widened), using a partial index on `at WHERE redeliver_at IS NOT NULL`. | This is #10's rule set, so the two read alike. Expiry keeps null-means-stopped true at rest. Without it, a superseded or out-of-window notice would carry a schedule forever on the table D9 reserves for the status page. The status page selects neither column. *Operator's call, 2026-12-09.* |
+| **R14** | **Reports are never redelivered** (non-goal). The reason differs by status. A `failed` report is in `UNHEARD`, and #28 resends it as a new dispatch on the fault's next `alert`, so redelivering it as well could notify twice. A `partial` report is "heard" by #28's design (F4): it reached someone. | Each status already has its own rule. A report's event gets no `redeliver_at`. *Operator's call, 2026-12-09.* |
+| **R15** | **They run in the sweep, after `_resend_notices` and before the undelivered report is built.** Only when `/health` answered. They share `REDELIVERY_WINDOW` (none starts past 45 s), most overdue first, and on a tie the recovery goes before the cleared notice. **No per-call budget**, as in #10: a `redeliver()` cut off mid-flight could still spend an attempt at notifier, unrecorded. | Missing alerts, their redeliveries and never-taken notices matter more, so they go first. Running after the resends lets a replay that came back `failed` with an old attempt be redelivered in the same pass. *Operator's call, 2026-12-09.* |
+| **R16** | **Written with a guarded Core `UPDATE`** (`WHERE id = :id AND dispatch_id = :dispatch_id`), as R7 does. **`SweepReport.redelivered_notices`**: monitor id → `{"recovery" \| "cleared": <status> \| "capped" \| "ended"}`. It goes in the journal line, and its count in the `co-status-sweep` ping body. A 404 or any other refusal is logged and not reported, as in #10. | A monitor deleted mid-pass must not fail the pass with `StaleDataError`. `redelivered` stays the missing alerts by monitor id; notices get their own field, as `resent` does. |
+
+### Worst-case pass length
+
+The window bounds when calls start, not when they end. `redeliver()` is never retried, and the SDK's timeout is 10 s per phase (`notifier_client/client.py:55`). So one call started just before 45 s ends by about 45 + 10 s (connect and read both slow: 65 s). The heartbeat and the API probe (≤ 20 s) come after that, all inside `TimeoutStartSec=120`. This is unchanged from #10 and #169, because the three steps share one window. The alerts before the window have no per-call bound; that is pre-existing.
+
+### Failure cases
+
+| Case | What happens |
+|---|---|
+| Delivered on redelivery | `dispatch_status` updated in place, `redeliver_at` null; it clears from `undelivered_notices` and `notifier-reachable` in that pass. |
+| Still `failed`/`partial` | Status updated, respaced by `REDELIVERY_DELAYS` from notifier's newest attempt. |
+| 409 / 404 | `redeliver_at` null; reported until the window ends. |
+| Other 4xx, unreachable | Nothing written; due next pass. |
+| Monitor moved on | `redeliver_at` null, `ended` in the report; reported until the window ends. |
+| Superseded, or past the window | Never a candidate; `redeliver_at` nulled by the expiry. |
+| Monitor disabled | Not a candidate. Resumed within the window, it is redelivered. |
+| Monitor deleted mid-pass | The guarded UPDATE matches nothing. |
+| A #169 replay comes back `failed` | Seeded from the replayed record. If its newest attempt is old, it is redelivered in the same pass; otherwise next pass. |
+| Written by the previous release during a deploy | No `redeliver_at`, so never redelivered; reported until the window ends, as today. |
+
+### Accepted limits
+
+- **A redelivery the client gave up on.** Past the SDK's 10 s timeout, notifier may finish the redelivery and spend the attempt while co-status records nothing, and retries next pass. The 409 still ends it. Pre-existing in #10.
+- **Rows from before the migration** are never seeded. 0 exist.

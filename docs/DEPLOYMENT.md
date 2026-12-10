@@ -123,9 +123,7 @@ A rollback goes through [the CI gate](#the-ci-gate) like any live deploy. A buil
 
 ## Drift
 
-**Pushed is not deployed, and an hourly check says so** ([#12](https://github.com/CannObserv/status/issues/12), [monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)). `status-drift.timer` compares live's `REVISION` with `origin/main` on GitHub and fails healthchecks.io's `co-status-drift` once code (not docs or tests) has waited 8 h since its push. After a deploy the check clears on its next run, within the hour; `sudo systemctl start status-drift` clears it now.
-
-Units are not part of this check: every deploy installs them, so they drift only between deploys, by hand edits ([§ Units](#units)).
+The hourly drift check (#12): [WATCHING.md § Drift](WATCHING.md#drift).
 
 ## Units
 
@@ -174,25 +172,7 @@ DATABASE_URL="$DEV_DATABASE_URL" uv run alembic downgrade <revision main knows>
 
 ## Health checks
 
-**On this VM, `curl http://127.0.0.1:9000/health` fails.** The units bind the tailnet address alone:
-
-```bash
-curl "http://$(tailscale ip -4):9000/health"     # this VM
-curl http://status:9000/health                   # any tailnet node, this VM too
-```
-
-```json
-{"status": "ok", "build": "0123456789ab", "database": "status",     "environment": "production"}
-{"status": "ok", "build": "0123456789ab", "database": "status_dev", "environment": "development"}
-```
-
-- **`build`** is the release's `REVISION`, or `dev` for a hand-run server. Dev and live may run the same release, so a matching build says nothing about which port answered. Read `environment` for that (notifier#58).
-- **The two probes cross-check the database.** `/health` reports it from the configured URL. `/ready` reports the one actually connected, via `current_database()`, plus `schema_state`. `/health` and `/ready` disagreeing means the running engine and `DATABASE_URL` have diverged; nothing else surfaces that.
-- **Why these are unauthenticated.** The case they serve is a consumer wiring up before it has a working key. Neither the database names nor the `_dev`/`_test` suffix rule is a secret (both are published in this repo), and the ports are tailnet-only regardless.
-
-The sweep logs `build` in every `monitor sweep complete` line.
-
-**The production sweep asks `http://status:9000/ready` after every pass** and pings healthchecks.io's `co-status-api` with the answer (#13, [monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)). So `journalctl -u status` has a `/ready` line every minute.
+`/health` and `/ready`, and what each reports: [WATCHING.md § Health checks](WATCHING.md#health-checks).
 
 ## Node.js (agent tooling only)
 

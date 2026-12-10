@@ -39,6 +39,14 @@ the notice leaves ``undelivered_notices`` in that pass. A refusal ends it, as
 does the monitor moving on (missing again, or a new fault open), and so does
 the window: every pass drops the copies older than it. Like redeliveries,
 only after the pass's alerts and within :data:`REDELIVERY_WINDOW`.
+
+One notifier took and did not deliver, ``failed`` or ``partial``, is
+redelivered from here as a missing alert is (#175): the same call, the same
+spacing, the same ends (409, 404), and the same window, after the resends.
+Its schedule is the event's ``redeliver_at``, written wherever that status
+is, so null always means nothing is due; the answer goes on the event, the
+second row ``monitor_events`` rewrites. It ends, too, when the monitor moves
+on, and every pass drops the schedules older than :data:`NOTICE_WINDOW`.
 """
 
 from collections.abc import Sequence
@@ -73,7 +81,6 @@ from src.core.monitors import (
     MonitorState,
     _as_utc,
     missing_notification,
-    redelivery_due,
     should_alert,
     should_redeliver,
 )
@@ -107,8 +114,10 @@ RESEND_BUDGET_SECONDS = REQUEST_BUDGET_SECONDS
 REFUSED = "refused"
 ENDED = "ended"
 
-#: The check-in's notices that carry a key, and so can be resent (#169).
-#: A report has none, and its variables are the consumer's (D9).
+#: The check-in's notices that carry a key, and so can be resent (#169), and
+#: redelivered (#175). A report has none, and its variables are the
+#: consumer's (D9); one nobody heard is resent by the fault's next ``alert``
+#: (#28), so redelivering it as well could notify twice.
 RESENDABLE = (EventKind.RECOVERED, EventKind.CLEARED)
 
 #: The check-in path's notices: the event kind each is recorded as, and its
@@ -146,6 +155,11 @@ class SweepReport:
     #: its key (#169): monitor id → ``{"recovery" | "cleared": status}``, the
     #: status notifier returned, or ``refused``, or ``ended`` (moved on).
     resent: dict[str, dict[str, str]] = field(default_factory=dict)
+    #: A recovery or cleared notice notifier took and did not deliver,
+    #: redelivered this pass (#175): monitor id → ``{"recovery" | "cleared":
+    #: status}``, the status notifier returned, or ``capped``, or ``ended``
+    #: (moved on). Kept apart from :attr:`redelivered`, the missing alerts.
+    redelivered_notices: dict[str, dict[str, str]] = field(default_factory=dict)
     #: notifier's ``/health`` answered, in this environment, at the start of the pass.
     notifier_ok: bool = True
 
@@ -169,8 +183,10 @@ async def sweep_monitors(
     state describes the consumer, not our luck reaching notifier.
 
     Then it redelivers each missing alert notifier did not deliver, once due
-    (#10), and resends each recovery or cleared notice notifier never took,
-    under its key (``resent``, #169). It also reports what did not reach anyone:
+    (#10), resends each recovery or cleared notice notifier never took,
+    under its key (``resent``, #169), and redelivers each one it took and
+    did not deliver, once due (``redelivered_notices``, #175). It also
+    reports what did not reach anyone:
     each missing monitor's last alert, if notifier accepted it and did not
     deliver it (``undelivered``, #6), and each monitor's latest recovery,
     report and cleared notice within :data:`NOTICE_WINDOW`, undelivered or
@@ -202,7 +218,8 @@ async def sweep_monitors(
     since = now - NOTICE_WINDOW
     notices = await _latest_notices(session, [m.id for m in monitors], since)
     if report.notifier_ok:
-        await _resend_notices(session, alerter, monitors, notices, report, started)
+        await _resend_notices(session, alerter, monitors, notices, report, started, now)
+        await _redeliver_notices(session, alerter, monitors, notices, report, started, now)
     report.undelivered_notices = _undelivered_notices(notices)
     await _expire_copies(session, since)
 
@@ -214,11 +231,7 @@ def _record_delivery(monitor: Monitor, delivery: Delivery, now: datetime) -> Non
     """Keep the dispatch and its status, and when to redeliver it, if ever."""
     monitor.last_alert_status = delivery.status
     monitor.last_alert_dispatch_id = delivery.dispatch_id
-    if delivery.status == DELIVERED:
-        monitor.last_alert_redeliver_at = None
-    else:
-        attempt, started_at = delivery.latest_attempt or (1, now)
-        monitor.last_alert_redeliver_at = redelivery_due(attempt, started_at)
+    monitor.last_alert_redeliver_at = delivery.redeliver_at(now)
 
 
 async def _redeliver_due(
@@ -281,6 +294,9 @@ class _CheckinNotice:
     #: The key it was sent under, and its copy while unresolved (#169).
     key: str | None
     copy: dict | None
+    #: notifier's dispatch, and when to redeliver it, if ever (#175).
+    dispatch_id: str | None
+    redeliver_at: datetime | None
 
 
 async def _latest_notices(
@@ -306,6 +322,8 @@ async def _latest_notices(
             MonitorEvent.dispatch_status,
             MonitorEvent.idempotency_key,
             MonitorEvent.notice,
+            MonitorEvent.dispatch_id,
+            MonitorEvent.redeliver_at,
         )
         .where(
             MonitorEvent.monitor_id.in_(monitor_ids),
@@ -334,6 +352,7 @@ async def _resend_notices(
     notices: Sequence[_CheckinNotice],
     report: SweepReport,
     started: float,
+    now: datetime,
 ) -> None:
     """Resend each keyed notice notifier never took, oldest first (#169).
 
@@ -362,7 +381,7 @@ async def _resend_notices(
         if monotonic() - started >= REDELIVERY_WINDOW.total_seconds():
             logger.warning(f"{len(due) - k} notice resend(s) deferred to the next pass")
             return
-        await _resend(session, alerter, monitor, notice, report)
+        await _resend(session, alerter, monitor, notice, report, now)
 
 
 async def _resend(
@@ -371,11 +390,14 @@ async def _resend(
     monitor: Monitor,
     notice: _CheckinNotice,
     report: SweepReport,
+    now: datetime,
 ) -> None:
     """Resend one notice under its key, and record what notifier answered.
 
     A replay when the first send landed: notifier looks the key up before
-    anything else, and returns the dispatch it has.
+    anything else, and returns the dispatch it has. Undelivered, it is due a
+    redelivery (#175), spaced from notifier's newest attempt: a replay's can
+    be long past, and then it is due in this pass.
     """
     extra = {"monitor_id": str(monitor.id), "event_id": str(notice.id), "kind": notice.kind}
     try:
@@ -410,6 +432,7 @@ async def _resend(
             extra=extra,
         )
     else:
+        redeliver_at = delivery.redeliver_at(now)
         await session.execute(
             update(MonitorEvent)
             .where(MonitorEvent.id == notice.id, MonitorEvent.dispatch_status == NOT_ACCEPTED)
@@ -417,10 +440,12 @@ async def _resend(
                 dispatch_id=delivery.dispatch_id,
                 dispatch_status=delivery.status,
                 notice=null(),
+                redeliver_at=redeliver_at,
             )
             .execution_options(synchronize_session=False)
         )
         notice.status, notice.copy = delivery.status, None
+        notice.dispatch_id, notice.redeliver_at = delivery.dispatch_id, redeliver_at
         _note_resent(report, notice, delivery.status)
 
 
@@ -439,20 +464,130 @@ async def _end(
     _note_resent(report, notice, outcome)
 
 
+async def _redeliver_notices(
+    session: AsyncSession,
+    alerter: Alerter,
+    monitors: Sequence[Monitor],
+    notices: Sequence[_CheckinNotice],
+    report: SweepReport,
+    started: float,
+    now: datetime,
+) -> None:
+    """Redeliver each due recovery or cleared notice notifier took and did
+    not deliver (#175), most overdue first, a recovery before the cleared
+    notice the same check-in left. In the redeliveries' window, which
+    *started* counts from: none starts after it."""
+    by_id = {m.id: m for m in monitors}
+    due = sorted(
+        (
+            n
+            for n in notices
+            if n.kind in RESENDABLE
+            and n.dispatch_id
+            and n.redeliver_at is not None
+            and now >= _as_utc(n.redeliver_at)
+        ),
+        key=lambda n: (_as_utc(n.redeliver_at), n.kind != EventKind.RECOVERED),
+    )
+    for k, notice in enumerate(due):
+        monitor = by_id[notice.monitor_id]
+        if _moved_on(monitor, notice):
+            logger.info(
+                f"{notice.kind} notice for {monitor.name} no longer true; not redelivered",
+                extra={"monitor_id": str(monitor.id), "event_id": str(notice.id)},
+            )
+            await _stop_redelivering(session, notice)
+            _note_redelivered(report, notice, ENDED)
+            continue
+        if monotonic() - started >= REDELIVERY_WINDOW.total_seconds():
+            logger.warning(f"{len(due) - k} notice redelivery(ies) deferred to the next pass")
+            return
+        await _redeliver_notice(session, alerter, monitor, notice, report, now)
+
+
+async def _redeliver_notice(
+    session: AsyncSession,
+    alerter: Alerter,
+    monitor: Monitor,
+    notice: _CheckinNotice,
+    report: SweepReport,
+    now: datetime,
+) -> None:
+    """Redeliver one notice's dispatch, and record what came of it on its event."""
+    extra = {
+        "monitor_id": str(monitor.id),
+        "event_id": str(notice.id),
+        "kind": notice.kind,
+        "dispatch_id": notice.dispatch_id,
+    }
+    try:
+        delivery = await alerter.redeliver(notice.dispatch_id)
+    except RedeliveryCapped as exc:
+        # Terminal for this dispatch; it stays reported until the window ends.
+        await _stop_redelivering(session, notice)
+        _note_redelivered(report, notice, CAPPED)
+        logger.error(
+            f"{notice.kind} notice for {monitor.name} capped by notifier; no more redeliveries "
+            f"(channels {', '.join(exc.channel_ids) or 'unnamed'})",
+            extra=extra,
+        )
+    except AlertNotAccepted as exc:
+        if isinstance(exc, AlertRejected) and exc.status_code == 404:
+            # notifier no longer has it: asking again cannot bring it back.
+            await _stop_redelivering(session, notice)
+        logger.error(
+            f"redelivery of {notice.kind} notice for {monitor.name} failed: {exc}", extra=extra
+        )
+    else:
+        redeliver_at = delivery.redeliver_at(now)
+        await session.execute(
+            update(MonitorEvent)
+            .where(MonitorEvent.id == notice.id, MonitorEvent.dispatch_id == notice.dispatch_id)
+            .values(dispatch_status=delivery.status, redeliver_at=redeliver_at)
+            .execution_options(synchronize_session=False)
+        )
+        notice.status, notice.redeliver_at = delivery.status, redeliver_at
+        _note_redelivered(report, notice, delivery.status)
+
+
+async def _stop_redelivering(session: AsyncSession, notice: _CheckinNotice) -> None:
+    """Redeliver *notice* no more. It keeps its status, and is reported until
+    :data:`NOTICE_WINDOW` ends or a later one of its kind is delivered."""
+    await session.execute(
+        update(MonitorEvent)
+        .where(MonitorEvent.id == notice.id)
+        .values(redeliver_at=null())
+        .execution_options(synchronize_session=False)
+    )
+    notice.redeliver_at = None
+
+
 async def _expire_copies(session: AsyncSession, since: datetime) -> None:
-    """Drop every notice's copy from *since* back (#169 R10), enabled monitor
-    or not: those never resolved, superseded, or a disabled monitor's. A copy
-    lives no longer than its notice is reported."""
+    """Drop every notice's copy (#169 R10) and redelivery schedule (#175 R13)
+    from *since* back, enabled monitor or not: those never resolved,
+    superseded, or a disabled monitor's. Neither lives longer than its notice
+    is reported."""
     await session.execute(
         update(MonitorEvent)
         .where(MonitorEvent.notice.is_not(None), MonitorEvent.at <= since)
         .values(notice=null())
         .execution_options(synchronize_session=False)
     )
+    await session.execute(
+        update(MonitorEvent)
+        .where(MonitorEvent.redeliver_at.is_not(None), MonitorEvent.at <= since)
+        .values(redeliver_at=null())
+        .execution_options(synchronize_session=False)
+    )
 
 
 def _note_resent(report: SweepReport, notice: _CheckinNotice, outcome: str) -> None:
     report.resent.setdefault(str(notice.monitor_id), {})[CHECKIN_NOTICES[notice.kind]] = outcome
+
+
+def _note_redelivered(report: SweepReport, notice: _CheckinNotice, outcome: str) -> None:
+    by_notice = report.redelivered_notices.setdefault(str(notice.monitor_id), {})
+    by_notice[CHECKIN_NOTICES[notice.kind]] = outcome
 
 
 def _undelivered_notices(notices: Sequence[_CheckinNotice]) -> dict[str, dict[str, str]]:

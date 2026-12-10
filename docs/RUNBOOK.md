@@ -36,8 +36,8 @@ sudo tee /etc/status/notifier-api.key >/dev/null <<< 'nk_...'       # production
 sudo install -m 400 -o root -g root /dev/null /etc/status/notifier-api-dev.key
 sudo tee /etc/status/notifier-api-dev.key >/dev/null <<< 'nk_...'   # development
 
-# The healthchecks.io ping key (#1), production sweep only; § Watching
-# co-status. Absent, the sweep runs unwatched rather than not at all.
+# The healthchecks.io ping key (#1), production sweep only;
+# docs/WATCHING.md. Absent, the sweep runs unwatched rather than not at all.
 sudo install -m 400 -o root -g root /dev/null /etc/status/hc-ping.key
 sudo tee /etc/status/hc-ping.key >/dev/null <<< '<ping-key>'
 
@@ -69,7 +69,7 @@ cd /home/exedev/status && scripts/deploy.sh --no-restart
 # are started by the timers. Every later deploy installs unit edits itself.
 sudo systemctl enable --now status status-dev
 sudo systemctl enable --now status-sweep.timer status-sweep-dev.timer
-# The drift check (#12), production only; § Watching co-status first.
+# The drift check (#12), production only; docs/WATCHING.md's healthchecks.io setup first.
 sudo systemctl enable --now status-drift.timer
 
 # Memory reservation. Values are notifier's (notifier#74, #85) as a starting
@@ -123,7 +123,7 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 | What is running | `readlink /srv/status/live /srv/status/dev`; `build` in `/health` and in every sweep line |
 | Who changed a release or a link by hand? | Root owns them, so any change took sudo (#14): `sudo journalctl _COMM=sudo -o short-iso \| grep -E '/srv/status\|COMMAND=/(usr/)?bin/(ba)?sh$\|COMMAND=/(usr/)?bin/su( \|$)'`. A root shell shows only as a shell, never what it did. Lines that fall within a deploy (`journalctl -t status-deploy`) are the deploy's own ([DEPLOYMENT.md § Who owns a release](DEPLOYMENT.md#who-owns-a-release)) |
 | Is the sweep firing? | `systemctl list-timers 'status-sweep*'` |
-| What did it find? | `journalctl -u status-sweep -f` — `checked`, `alerted`, `owed`, `undeliverable`, `redelivered`, `resent`, `undelivered`, `undelivered_notices` every pass |
+| What did it find? | `journalctl -u status-sweep -f` — `checked`, `alerted`, `owed`, `undeliverable`, `redelivered`, `resent`, `redelivered_notices`, `undelivered`, `undelivered_notices` every pass |
 | Force a pass | `sudo systemctl start status-sweep.service` |
 | Is live behind `main`? | `sudo systemctl start status-drift && journalctl -u status-drift -n 3 -o cat` (#12) |
 | Which key was minted, revoked, or destroyed with its tenant | `journalctl -t status-keys` |
@@ -132,11 +132,11 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 
 **`undelivered` that does not clear** means notifier took a missing alert but a channel failed it (`failed`), or failed one of several (`partial`). `journalctl -u status-sweep | grep 'with status'` gives each dispatch id with its `monitor_id`; notifier's dispatch attempts say which channel and why. The sweep redelivers it at about +1, +6, +21 and +81 minutes ([#10](https://github.com/CannObserv/status/issues/10)), and the journal line's `redelivered` shows each result. Fix the channel within that window and the next redelivery clears it. Once `redelivered` says `capped`, notifier has used every attempt on that dispatch, and fixing the channel no longer helps. It then clears only when the monitor recovers or a later renotify is delivered, so tell the monitor's owner directly. Pausing the monitor only hides it until it is resumed.
 
-**`undelivered_notices`** is the same for the check-in path: notifier took a recovery (`"recovery"`) or the consumer's own `alert` report (`"report"`) and a channel failed it ([#8](https://github.com/CannObserv/status/issues/8)). The dispatch is in the **API's** journal, not the sweep's: `journalctl -u status | grep 'with status'`, or by monitor: `sudo -u postgres psql status -c "SELECT kind, at, dispatch_id, dispatch_status FROM monitor_events WHERE monitor_id = '<id>' ORDER BY at DESC LIMIT 5"`. A report is the consumer saying something is wrong, and nobody heard it: tell the monitor's owner what it said (notifier's dispatch has the rendered text). The owner can see the status, but not the text, as `last_report_status` on the monitor ([#20](https://github.com/CannObserv/status/issues/20)). It clears when the next notice of that kind is delivered, or 24 hours after it was sent. Nothing resends a report, nor a notice notifier took and failed. A recovery or cleared notice notifier never took (`not_accepted`) is resent by the sweep under its key, and usually clears in the next pass; the journal line's `resent` names it ([#169](https://github.com/CannObserv/status/issues/169)). `refused` is final: the notice stays reported until the 24 hours end. `ended` means the monitor has moved on.
+**`undelivered_notices`** is the same for the check-in path: notifier took a recovery (`"recovery"`) or the consumer's own `alert` report (`"report"`) and a channel failed it ([#8](https://github.com/CannObserv/status/issues/8)). The dispatch is in the **API's** journal, not the sweep's: `journalctl -u status | grep 'with status'`, or by monitor: `sudo -u postgres psql status -c "SELECT kind, at, dispatch_id, dispatch_status FROM monitor_events WHERE monitor_id = '<id>' ORDER BY at DESC LIMIT 5"`. A report is the consumer saying something is wrong, and nobody heard it: tell the monitor's owner what it said (notifier's dispatch has the rendered text). The owner can see the status, but not the text, as `last_report_status` on the monitor ([#20](https://github.com/CannObserv/status/issues/20)). It clears when the next notice of that kind is delivered, or 24 hours after it was sent. Nothing resends a report but the fault's next `alert` (#28). A recovery or cleared notice notifier took and failed is redelivered as a missing alert is, at about +1, +6, +21 and +81 minutes; the journal line's `redelivered_notices` shows each result, `capped` as above and `ended` as below ([#175](https://github.com/CannObserv/status/issues/175)). One notifier never took (`not_accepted`) is resent by the sweep under its key, and usually clears in the next pass; the journal line's `resent` names it ([#169](https://github.com/CannObserv/status/issues/169)). `refused` is final: the notice stays reported until the 24 hours end. `ended` means the monitor has moved on.
 
 **`not_accepted`** in `undelivered_notices` means notifier never took the notice, so there is no dispatch and no rendered text ([#19](https://github.com/CannObserv/status/issues/19)). The reason is in the API's journal at that time: `journalctl -u status | grep -E 'not accepted|not sending|cannot check|no notifier key'`. Fix that first (an outage, a revoked key, deleted channels). The report's `variables` survive only as the monitor's `last_variables`, and only until its next check-in; events never keep them (D9).
 
-**healthchecks.io watches the sweep, the API and what is deployed** ([monitors.md § Who watches co-status](reference/monitors.md#who-watches-co-status)). An alert from it means:
+**healthchecks.io watches the sweep, the API and what is deployed** ([WATCHING.md](WATCHING.md)). An alert from it means:
 
 | Check down | Look at |
 |---|---|
@@ -156,34 +156,7 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 
 ## Watching co-status: healthchecks.io
 
-Org account, free plan (#1, #13). Set up once:
-
-1. Create four checks: slugs **`co-status-sweep`**, **`notifier-reachable`** and **`co-status-api`**, **period 1 minute, grace 5 minutes**: that absorbs `OnBootSec=2min` and `TimeoutStartSec=120` without flapping. And **`co-status-drift`** (#12), **period 1 hour, grace 2 hours**: hourly runs, and GitHub refusing for a run or two. Create a check before deploying the sweep that pings it: until it exists, every ping to it answers 404 and the sweep warns on every pass.
-2. Attach the project's email and Slack integrations to all four. Never route them through notifier: it is one of the things being watched.
-3. Copy the project's **ping key** (project Settings → Ping key) into `/etc/status/hc-ping.key`, as under First-time setup. It is a credential: never in `.env`, a tracked file or a chat.
-4. Deploy (`scripts/deploy.sh` installs the unit, [DEPLOYMENT.md § Units](DEPLOYMENT.md#units)) and confirm:
-
-```bash
-sudo systemctl start status-sweep.service
-journalctl -u status-sweep -n 5 -o cat | grep -i healthchecks   # nothing: every ping answered OK
-```
-
-The sweep's three turn green in the dashboard within a minute. The drift check runs hourly from `status-drift.timer` (First-time setup); its first run, now:
-
-```bash
-sudo systemctl start status-drift.service
-journalctl -u status-drift -n 3 -o cat     # "drift check: live <build> is main", or how far behind
-```
-
-**Test an alert once.** It must reach email and Slack, and the next pass turns the check green again. The key goes to curl as config on stdin, so it never appears in `ps`:
-
-```bash
-sudo sh -c 'printf "url = https://hc-ping.com/%s/co-status-sweep/fail\n" "$(cat /etc/status/hc-ping.key)" | curl -fsS -X POST -K -'
-```
-
-**Rotating the key:** healthchecks.io → project Settings → Ping key → regenerate. Then rewrite the file; the next pass reads it, and no restart is needed.
-
-**The dev units are not watched**, by design (#13): no check, no `OnFailure=`. `scripts/deploy.sh` verifies `:9001` on every deploy. Otherwise, run `systemctl status status-dev status-sweep-dev`.
+Setting up the four checks, testing an alert, rotating the key: [WATCHING.md § Watching co-status: healthchecks.io](WATCHING.md#watching-co-status-healthchecksio).
 
 ## Cutover: moving one monitor from notifier
 
@@ -304,7 +277,7 @@ notifier's disabled row stays for 7 days as the fallback. Rolling back before st
 
 ```bash
 systemctl list-timers 'status-sweep*'
-journalctl -u status-sweep -n 1 -o cat | jq -c '{checked, alerted, owed, undeliverable, redelivered, undelivered, undelivered_notices}'   # checked: 3
+journalctl -u status-sweep -n 1 -o cat | jq -c '{checked, alerted, owed, undeliverable, redelivered, resent, redelivered_notices, undelivered, undelivered_notices}'   # checked: 3
 ```
 
 **What Phase 7 (removal from notifier) must know**, per consumer. The notifier side is notifier's work (spec § Removal from notifier); these are the leftovers the cutover created.

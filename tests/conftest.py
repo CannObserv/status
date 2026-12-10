@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import httpx2
@@ -380,6 +381,27 @@ class FakeNotifier:
         def respond(request: httpx2.Request) -> httpx2.Response:
             reason = json.loads(request.content).get("metadata", {}).get("reason")
             return _echo_dispatch(request, by_reason.get(reason, status))
+
+        self.dispatch.mock(side_effect=respond)
+
+    def attempting(self, status: str, *started_at: datetime) -> None:
+        """Accept every dispatch with *status*, listing one failed attempt per
+        *started_at*, numbered from 1: what the sweep spaces from (#10, #175)."""
+        attempts = [
+            {
+                "attempt": n,
+                "channel_id": CHANNELS[0],
+                "reason": "refused",
+                "started_at": at.isoformat().replace("+00:00", "Z"),
+                "finished_at": at.isoformat().replace("+00:00", "Z"),
+                "status": "failed",
+            }
+            for n, at in enumerate(started_at, start=1)
+        ]
+
+        def respond(request: httpx2.Request) -> httpx2.Response:
+            response = _echo_dispatch(request, status)
+            return httpx2.Response(202, json=json.loads(response.content) | {"attempts": attempts})
 
         self.dispatch.mock(side_effect=respond)
 

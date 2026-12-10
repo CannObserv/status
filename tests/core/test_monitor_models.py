@@ -190,6 +190,45 @@ class TestMonitorEvent:
         assert "(at)" in indexdef
         assert "WHERE (notice IS NOT NULL)" in indexdef
 
+    async def test_keeps_when_to_redeliver_a_notice(self, db_session, tenant):
+        """A recovery or cleared notice notifier accepted and did not deliver
+        is redelivered from the sweep (#175 R11): this is when, next."""
+        monitor = await _monitor(db_session, tenant)
+        due = datetime(2026, 12, 9, 12, 1, tzinfo=UTC)
+        event = MonitorEvent(
+            monitor_id=monitor.id,
+            kind=EventKind.RECOVERED,
+            at=datetime(2026, 12, 9, 12, 0, tzinfo=UTC),
+            dispatch_id="01J0000000000000000000DISP",
+            dispatch_status="failed",
+            redeliver_at=due,
+        )
+        db_session.add(event)
+        await db_session.flush()
+        await db_session.refresh(event)
+        assert event.redeliver_at == due
+
+    async def test_starts_with_nothing_to_redeliver(self, db_session, tenant):
+        monitor = await _monitor(db_session, tenant)
+        event = MonitorEvent(monitor_id=monitor.id, kind=EventKind.IMPORTED, at=datetime.now(UTC))
+        db_session.add(event)
+        await db_session.flush()
+        assert event.redeliver_at is None
+
+    async def test_expiring_schedules_is_one_index_scan(self, db_session):
+        """Every pass nulls the schedules older than the window (#175 R13); the
+        index holds only rows that still have one, so it is nearly empty."""
+        indexdef = (
+            await db_session.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE indexname = 'ix_monitor_events_redeliver'"
+                )
+            )
+        ).scalar_one()
+        assert "(at)" in indexdef
+        assert "WHERE (redeliver_at IS NOT NULL)" in indexdef
+
     async def test_carries_no_variables(self):
         """History records that something happened, never what a consumer
         reported (spec D9): a public status page is built on these rows."""

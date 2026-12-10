@@ -868,24 +868,58 @@ class TestTheResentNotice:
         assert report.undelivered_notices == {}
 
     @pytest.mark.parametrize("status", ["failed", "partial"])
-    async def test_one_notifier_took_and_did_not_deliver_is_recorded_and_still_reported(
+    async def test_one_notifier_took_and_did_not_deliver_is_due_a_redelivery(
         self, db_session, tenant, alerter, notifier, status
     ):
-        """Accepted but undelivered is out of scope (#169 R4): recorded, reported,
-        and not resent again."""
+        """Recorded and reported, never resent again, and seeded for #175's
+        redelivery: a fresh send's attempt is notifier's, a minute ago at most."""
         monitor = await _quiet(db_session, tenant)
         event = await _owed(db_session, monitor)
         _remembering(notifier, status)
 
         report = await sweep_monitors(db_session, alerter, NOW)
-        again = await sweep_monitors(db_session, alerter, NOW + timedelta(minutes=1))
 
         event = await _fresh(db_session, event)
         assert (event.dispatch_status, event.notice) == (status, None)
+        assert event.redeliver_at == NOW + timedelta(minutes=1)
         assert report.resent == {str(monitor.id): {"recovery": status}}
-        assert again.undelivered_notices == {str(monitor.id): {"recovery": status}}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": status}}
+        assert report.redelivered_notices == {}
+        assert notifier.redelivered() == []
+
+        notifier.redelivering("succeeded")
+        again = await sweep_monitors(db_session, alerter, NOW + timedelta(minutes=1))
+
         assert again.resent == {}
         assert len(notifier.dispatched()) == 1
+        assert notifier.redelivered() == [event.dispatch_id]
+        assert again.undelivered_notices == {}
+
+    async def test_a_replay_of_an_old_failure_is_redelivered_in_the_same_pass(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """A replay is a lookup, not an attempt (#175 R12): the dispatch it
+        finds failed an hour ago, so its redelivery is long due."""
+        monitor = await _quiet(db_session, tenant)
+        event = await _owed(db_session, monitor)
+        notifier.dispatch.respond(
+            202,
+            json=_dispatch_record(
+                "failed",
+                key=event.idempotency_key,
+                attempts=[_attempt(1, NOW - timedelta(hours=1))],
+            ),
+        )
+        notifier.redelivering("succeeded")
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == [DISP]
+        assert report.resent == {str(monitor.id): {"recovery": "failed"}}
+        assert report.redelivered_notices == {str(monitor.id): {"recovery": "succeeded"}}
+        assert report.undelivered_notices == {}
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_status, event.redeliver_at) == ("succeeded", None)
 
     @pytest.mark.parametrize("code", [401, 422])
     async def test_a_refusal_ends_it(self, db_session, tenant, alerter, notifier, code):
@@ -1190,6 +1224,332 @@ class TestTheResentNotice:
         assert len(notifier.dispatched()) == 1
         assert report.resent == {str(monitor.id): {"recovery": "succeeded"}}
         assert await _events(db_session, monitor) == []
+
+
+async def _undelivered_notice(
+    db_session,
+    monitor,
+    kind: EventKind = EventKind.RECOVERED,
+    status: str = "failed",
+    at: datetime = NOW - timedelta(hours=1),
+    redeliver_at: datetime | None = NOW,
+    dispatch_id: str = DISP,
+) -> MonitorEvent:
+    """A recovery or cleared notice notifier accepted and did not deliver,
+    due a redelivery at *redeliver_at*, as the check-in records it (#175)."""
+    event = MonitorEvent(
+        monitor_id=monitor.id,
+        kind=kind,
+        at=at,
+        dispatch_id=dispatch_id,
+        dispatch_status=status,
+        # A report has no key: the route never writes one (#169).
+        idempotency_key=f"{monitor.id}:{kind}:{at.isoformat()}"
+        if kind != EventKind.ALERT
+        else None,
+        redeliver_at=redeliver_at,
+    )
+    db_session.add(event)
+    await db_session.flush()
+    return event
+
+
+class TestTheRedeliveredNotice:
+    """A recovery or cleared notice notifier accepted and did not deliver is
+    redelivered, spaced as #10's missing alerts are, until it is delivered,
+    capped, gone, or the monitor moves on (#175)."""
+
+    @pytest.mark.parametrize(("kind", "label"), RESENT)
+    @pytest.mark.parametrize("status", ["failed", "partial"])
+    async def test_a_delivered_redelivery_clears_it_in_the_same_pass(
+        self, db_session, tenant, alerter, notifier, kind, label, status
+    ):
+        """What turns ``notifier-reachable`` green: the status is rewritten in place."""
+        monitor = await _quiet(db_session, tenant)
+        event = await _undelivered_notice(db_session, monitor, kind, status)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == [DISP]
+        assert not notifier.dispatch.called
+        assert report.redelivered_notices == {str(monitor.id): {label: "succeeded"}}
+        assert report.undelivered_notices == {}
+        assert report.redelivered == {}
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_id, event.dispatch_status, event.redeliver_at) == (
+            DISP,
+            "succeeded",
+            None,
+        )
+        assert event.at == NOW - timedelta(hours=1)
+
+    async def test_still_undelivered_is_respaced_from_notifiers_attempts(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        event = await _undelivered_notice(db_session, monitor)
+        retried = NOW + timedelta(seconds=2)
+        notifier.redeliver.respond(
+            202,
+            json=_dispatch_record(
+                "partial", attempts=[_attempt(1, NOW - timedelta(hours=1)), _attempt(2, retried)]
+            ),
+        )
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert report.redelivered_notices == {str(monitor.id): {"recovery": "partial"}}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "partial"}}
+        event = await _fresh(db_session, event)
+        assert event.dispatch_status == "partial"
+        assert event.redeliver_at == retried + timedelta(minutes=5)
+
+    async def test_not_yet_due_waits(self, db_session, tenant, alerter, notifier):
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor, redeliver_at=NOW + timedelta(seconds=1))
+        report = await sweep_monitors(db_session, alerter, NOW)
+        assert notifier.redelivered() == []
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+
+    async def test_a_409_ends_it_and_keeps_it_reported(self, db_session, tenant, alerter, notifier):
+        """notifier's cap is terminal for the dispatch (#10); a person looks."""
+        monitor = await _quiet(db_session, tenant)
+        event = await _undelivered_notice(db_session, monitor)
+        notifier.redeliver.respond(409, json={"detail": {"channel_ids": [CHANNELS[0]]}})
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+        later = await sweep_monitors(db_session, alerter, NOW + timedelta(hours=1))
+
+        assert report.redelivered_notices == {str(monitor.id): {"recovery": "capped"}}
+        assert (await _fresh(db_session, event)).redeliver_at is None
+        assert notifier.redeliver.call_count == 1
+        assert later.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+
+    async def test_a_dispatch_notifier_no_longer_has_ends_it(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        event = await _undelivered_notice(db_session, monitor)
+        notifier.redeliver.respond(404, json={"detail": "not found"})
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert (await _fresh(db_session, event)).redeliver_at is None
+        assert report.redelivered_notices == {}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            httpx2.ConnectError("refused"),
+            httpx2.Response(503),
+            httpx2.Response(401, json={"detail": "no"}),
+        ],
+    )
+    async def test_any_other_failure_leaves_it_due(
+        self, db_session, tenant, alerter, notifier, failure
+    ):
+        monitor = await _quiet(db_session, tenant)
+        event = await _undelivered_notice(db_session, monitor)
+        if isinstance(failure, Exception):
+            notifier.redeliver.mock(side_effect=failure)
+        else:
+            notifier.redeliver.mock(return_value=failure)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redeliver.call_count == 1
+        assert report.redelivered_notices == {}
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_status, event.redeliver_at) == ("failed", NOW)
+
+    async def test_a_recovery_ends_once_the_monitor_is_missing_again(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _save(
+            db_session,
+            tenant,
+            state=MonitorState.MISSING,
+            last_checkin_at=NOW - timedelta(hours=2),
+            last_alert_at=NOW - timedelta(minutes=10),
+        )
+        event = await _undelivered_notice(db_session, monitor, at=NOW - timedelta(hours=3))
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == []
+        assert (await _fresh(db_session, event)).redeliver_at is None
+        assert report.redelivered_notices == {str(monitor.id): {"recovery": "ended"}}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+
+    async def test_a_cleared_notice_ends_once_a_new_fault_is_open(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant, fault_since=NOW - timedelta(minutes=10))
+        event = await _undelivered_notice(db_session, monitor, EventKind.CLEARED)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == []
+        assert (await _fresh(db_session, event)).redeliver_at is None
+        assert report.redelivered_notices == {str(monitor.id): {"cleared": "ended"}}
+
+    async def test_a_superseded_notice_is_not_redelivered(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor, at=NOW - timedelta(hours=3))
+        await _notice(db_session, monitor, EventKind.RECOVERED, "succeeded")
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == []
+        assert report.redelivered_notices == {}
+
+    async def test_one_outside_the_window_is_not_redelivered(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor, at=NOW - NOTICE_WINDOW)
+        await sweep_monitors(db_session, alerter, NOW)
+        assert notifier.redelivered() == []
+
+    async def test_a_disabled_monitors_is_not_redelivered(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant, enabled=False)
+        event = await _undelivered_notice(db_session, monitor)
+        await sweep_monitors(db_session, alerter, NOW)
+        assert notifier.redelivered() == []
+        assert (await _fresh(db_session, event)).redeliver_at == NOW
+
+    async def test_nothing_is_redelivered_while_notifier_is_unreachable(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor)
+        notifier.health.mock(side_effect=httpx2.ConnectError("refused"))
+        report = await sweep_monitors(db_session, alerter, NOW)
+        assert notifier.redelivered() == []
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+
+    async def test_a_report_is_never_redelivered(self, db_session, tenant, alerter, notifier):
+        """#28 resends a failed report; a partial one was heard (R14). Even a
+        report's event carrying a schedule, which nothing writes, is passed over."""
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor, EventKind.ALERT)
+        await sweep_monitors(db_session, alerter, NOW)
+        assert notifier.redelivered() == []
+
+    async def test_the_most_overdue_goes_first_and_a_recovery_before_its_cleared(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        older = await _quiet(db_session, tenant)
+        ids = {
+            (monitor.id, EventKind.CLEARED): "01J000000000000000000DSP01",
+            (monitor.id, EventKind.RECOVERED): "01J000000000000000000DSP02",
+            (older.id, EventKind.RECOVERED): "01J000000000000000000DSP03",
+        }
+        for (monitor_id, kind), dispatch_id in ids.items():
+            await _undelivered_notice(
+                db_session,
+                monitor if monitor_id == monitor.id else older,
+                kind,
+                redeliver_at=NOW - timedelta(minutes=5 if monitor_id == older.id else 1),
+                dispatch_id=dispatch_id,
+            )
+
+        await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == [
+            "01J000000000000000000DSP03",
+            "01J000000000000000000DSP02",
+            "01J000000000000000000DSP01",
+        ]
+
+    async def test_none_starts_once_the_window_is_spent(
+        self, db_session, tenant, alerter, notifier, monkeypatch
+    ):
+        """They share the missing alerts' window: the unit's bound covers the pass."""
+        first = await _quiet(db_session, tenant)
+        second = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, first, redeliver_at=NOW - timedelta(minutes=2))
+        deferred = await _undelivered_notice(
+            db_session, second, dispatch_id="01J000000000000000000DSP02"
+        )
+        clock = [0.0]
+        monkeypatch.setattr(sweep, "monotonic", lambda: clock[0])
+
+        def slow(request):
+            clock[0] += sweep.REDELIVERY_WINDOW.total_seconds()
+            return httpx2.Response(
+                202, json=_dispatch_record("succeeded", dispatch_id=request.url.path.split("/")[-2])
+            )
+
+        notifier.redeliver.mock(side_effect=slow)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == [DISP]
+        assert report.redelivered_notices == {str(first.id): {"recovery": "succeeded"}}
+        assert (await _fresh(db_session, deferred)).redeliver_at == NOW
+
+    async def test_a_monitor_deleted_mid_pass_does_not_fail_it(
+        self, db_session, tenant, alerter, notifier, monkeypatch
+    ):
+        """Its events go with it; the guarded UPDATE then matches nothing."""
+        monitor = await _quiet(db_session, tenant)
+        await _undelivered_notice(db_session, monitor)
+        read = sweep._latest_notices
+
+        async def then_delete(session, monitor_ids, since):
+            notices = await read(session, monitor_ids, since)
+            await session.execute(delete(Monitor).where(Monitor.id == monitor.id))
+            return notices
+
+        monkeypatch.setattr(sweep, "_latest_notices", then_delete)
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+
+        assert notifier.redelivered() == [DISP]
+        assert report.redelivered_notices == {str(monitor.id): {"recovery": "succeeded"}}
+        assert await _events(db_session, monitor) == []
+
+
+class TestTheExpiredSchedule:
+    """A redelivery schedule lives as long as the notice is reported, at most
+    (#175 R13): every pass nulls those older than the window."""
+
+    @pytest.mark.parametrize("enabled", [True, False], ids=["enabled", "disabled"])
+    @pytest.mark.parametrize("reachable", [True, False], ids=["reachable", "unreachable"])
+    async def test_one_past_the_window_is_dropped(
+        self, db_session, tenant, alerter, notifier, enabled, reachable
+    ):
+        monitor = await _quiet(db_session, tenant, enabled=enabled)
+        event = await _undelivered_notice(db_session, monitor, at=NOW - NOTICE_WINDOW)
+        if not reachable:
+            notifier.health.mock(side_effect=httpx2.ConnectError("refused"))
+
+        await sweep_monitors(db_session, alerter, NOW)
+
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_status, event.redeliver_at) == ("failed", None)
+        assert notifier.redelivered() == []
+
+    async def test_a_superseded_one_is_kept_until_the_window_ends(
+        self, db_session, tenant, alerter, notifier
+    ):
+        monitor = await _quiet(db_session, tenant)
+        at = NOW - timedelta(hours=3)
+        event = await _undelivered_notice(db_session, monitor, at=at)
+        await _notice(db_session, monitor, EventKind.RECOVERED, "succeeded")
+
+        await sweep_monitors(db_session, alerter, NOW)
+        assert (await _fresh(db_session, event)).redeliver_at == NOW
+
+        await sweep_monitors(db_session, alerter, at + NOTICE_WINDOW)
+        assert (await _fresh(db_session, event)).redeliver_at is None
 
 
 class TestTheExpiredCopy:

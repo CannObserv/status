@@ -1,0 +1,67 @@
+# Seam hits judged legitimate by the 2026-12-09 curation: each points at content that did not move,
+# or at a stub heading that forwards to docs/WATCHING.md.
+# @run base=295a13ad2481
+docs/DEPLOYMENT.md :: **Moving the major line:** in one commit, edit `
+docs/SKILLS.md :: What [AGENTS.md § Agent Skills](../AGENTS.md#age
+docs/SOCRATICODE.md :: Detail doc for the `## Code Exploration Policy`
+docs/SOCRATICODE.md :: after it, not in `AGENTS.md`.
+docs/SOCRATICODE.md :: | `low` | the advisory fired; with no ruling, <
+docs/TESTING.md :: The commands: [AGENTS.md § Common Commands](../A
+.claude/hooks/skills-submodule-update.sh :: # forever. The remedy is log-and-skip, not the e
+.claude/hooks/socraticode-health.sh :: repo's AGENTS.md. The graph is judged against th
+.claude/hooks/socraticode-health.sh :: # them was told by AGENTS.md to prefer codebase_
+.pre-commit-config.yaml :: # AGENTS.md): uv run pre-commit install
+.socraticodecontextartifacts.json :: "path": "./AGENTS.md",
+pyproject.toml :: # commit satisfies the dependency policy (AGENTS
+scripts/rotate_key.py :: AGENTS.md fixes ISO 8601 with a ``Z`` suffix, an
+src/api/schemas/monitor.py :: the schema or the OpenAPI document (AGENTS.md, A
+tests/ci/test_no_channel_urls.py :: assert REPO_ROOT / "AGENTS.md" in _tracked_files
+tests/core/test_drift.py :: "AGENTS.md",
+tests/deploy/test_load_env.py :: "AGENTS.md",
+tests/deploy/test_nodesource.py :: assert f"{EXPECTED_MAJOR} LTS from NodeSource" i
+tests/test_rotate_key.py :: """AGENTS.md mandates YYYY-MM-DDTHH:MM:SS.ffffff
+docs/reference/monitors.md :: **A timer, not a task in the API process**, and
+.socraticodecontextartifacts.json :: "path": "./docs/reference/monitors.md",
+tests/core/test_alerting.py :: does (notifier docs/reference/monitors.md § Chec
+tests/deploy/test_load_env.py :: "docs/reference/monitors.md",
+docs/DEPLOYMENT.md :: How code reaches the units, and how to tell what
+docs/DEPLOYMENT.md :: - **A rollback installs the old release's units.
+docs/DEPLOYMENT.md :: - **Host configs are compared, never installed.*
+docs/WATCHING.md :: What watches co-status, what it checks, and how it
+docs/WATCHING.md :: 3. Copy the project's **ping key** (project Sett
+docs/WATCHING.md :: The sweep's three turn green in the dashboard wi
+.socraticodecontextartifacts.json :: "path": "./docs/RUNBOOK.md",
+deploy/99-status-memory.conf :: # Install to /etc/sysctl.d/99-status-memory.conf
+deploy/earlyoom.default :: # Install to /etc/default/earlyoom; see docs/RUN
+deploy/postgresql@16-main.service.d/10-memory.conf :: # docs/RUNBOOK.md. The drop-in targets this inst
+deploy/system-postgresql.slice.d/10-memory-protection.conf :: # docs/RUNBOOK.md. `systemctl daemon-reload` app
+deploy/system.slice.d/10-memory-protection.conf :: # Install to /etc/systemd/system/system.slice.d/
+scripts/deploy.sh :: note "host config deploy/$rel is not installed a
+scripts/deploy.sh :: note "host config deploy/$rel differs from $dest
+scripts/import_monitors.py :: ``docs/RUNBOOK.md``. Each ``--channel`` pairs a
+scripts/load_env.sh :: # deliberate operation sets on its own command l
+scripts/sweep.sh :: units read DEV_DATABASE_URL from /etc/status/dev
+src/core/db_safety.py :: (docs/RUNBOOK.md). The live units read ``/etc/st
+src/core/importer.py :: ``docs/RUNBOOK.md``. What the deadline depends o
+tests/deploy/test_load_env.py :: "docs/RUNBOOK.md",
+docs/RUNBOOK.md :: # The deploy root (docs/DEPLOYMENT.md), root's s
+docs/RUNBOOK.md :: # Node.js, agent tooling only (#76; docs/DEPLOYM
+docs/RUNBOOK.md :: | Ship what is on `origin/main` | `scripts/deplo
+docs/RUNBOOK.md :: | Ship to live past CI (emergency, or GitHub dow
+docs/RUNBOOK.md :: | Change a unit | Edit `deploy/`, merge, `script
+docs/RUNBOOK.md :: | Who changed a release or a link by hand? | Roo
+docs/RUNBOOK.md :: | `co-status-api`, `/fail` | The API was not rea
+docs/RUNBOOK.md :: | `co-status-drift`, `/fail` | Live has lagged `
+docs/WATCHING.md :: Units are not part of this check: every deploy i
+docs/WATCHING.md :: 4. Deploy (`scripts/deploy.sh` installs the unit
+.socraticodecontextartifacts.json :: "path": "./docs/DEPLOYMENT.md",
+alembic/env.py :: "it, after dev (docs/DEPLOYMENT.md). For dev, ru
+scripts/deploy.sh :: # is built (#11; docs/DEPLOYMENT.md § The CI gat
+scripts/deploy.sh :: # (a root shell, only as a shell: docs/DEPLOYMEN
+scripts/deploy.sh :: "Once: sudo chown root:root $1 (docs/DEPLOYMENT.
+scripts/deploy.sh :: "(docs/DEPLOYMENT.md § Branch migrations), or de
+scripts/nodesource.sh :: # no co-status unit runs it. docs/DEPLOYMENT.md
+src/api/routes/health.py :: # Why it is safe for this to be unauthenticated:
+tests/deploy/test_memory_reservation.py :: f"no more. Install deploy/'s slice drop-ins and
+tests/deploy/test_nodesource.py :: """The NodeSource apt setup is pinned and self-c
+# @run end

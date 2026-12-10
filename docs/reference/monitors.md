@@ -118,43 +118,25 @@ co-status delivers nothing itself (spec D5). Every alert is a `POST /api/v1/disp
 
 **And a recovery or cleared notice notifier never took is resent** ([#169](https://github.com/CannObserv/status/issues/169), [spec](../specs/2026-12-08-resend-checkin-notices-design.md)). Both carry a deterministic key, so the event keeps it (`idempotency_key`) and, while `not_accepted`, a copy of the notice (`notice`: templates and co-status's own variables, never a consumer's). Every pass resends the latest of each kind under that key:
 - **A landed first send is only looked up.** notifier checks the key first and returns the dispatch it has; one that never landed goes out late.
-- **The answer is written on the original event** (`dispatch_id`, `dispatch_status`; copy dropped), the one exception to `monitor_events` being append-only. The notice leaves `undelivered_notices`, and `notifier-reachable` clears, in that pass.
+- **The answer is written on the original event** (`dispatch_id`, `dispatch_status`; copy dropped): one of the two exceptions to `monitor_events` being append-only, the other #175's below. The notice leaves `undelivered_notices`, and `notifier-reachable` clears, in that pass.
 - **A refusal ends it** (4xx or redirect, or no channel left): reported until the 24 hours end, never sent again. No answer within 8 s waits for the next pass.
 - **Only while still true:** no recovery once the monitor is missing again, no cleared notice once a new fault is open.
 - **Within 24 hours, enabled monitors only, after the pass's alerts and redeliveries, while `/health` answers, inside their 45 s window.** Every pass drops copies older than 24 hours; the key stays.
-- Never a report (no key; its `variables` are the consumer's), nor a notice notifier took and failed: [#175](https://github.com/CannObserv/status/issues/175).
+- Never a report (no key; its `variables` are the consumer's). One that comes back `failed` or `partial` is recorded and left to the redelivery below.
 - The journal line's `resent`: `{monitor id: {"recovery" | "cleared": status}}`, or `refused` / `ended` when nothing came back to record. The `co-status-sweep` ping body carries the count, `refused` and `ended` included.
+
+**And one notifier took and did not deliver is redelivered** ([#175](https://github.com/CannObserv/status/issues/175), [spec addendum](../specs/2026-12-08-resend-checkin-notices-design.md#addendum-2026-12-09-redeliver-an-accepted-undelivered-notice-175)): a `failed` or `partial` recovery or cleared notice, as a missing alert is (call, spacing, 409/404, window), after the resends, under the resends' limits (24 hours, latest of each kind, enabled, `/health` up). What differs:
+- **The schedule is the event's `redeliver_at`**, written with every `failed`/`partial` (check-in, resend, redelivery); null means nothing is due. A replayed resend can be due at once.
+- **The answer goes on the original event** (`dispatch_status`), the second in-place exception; delivered, it clears in that pass.
+- **The monitor moving on ends it too**, as for a resend; every pass drops schedules older than 24 hours.
+- **Never a report:** #28 resends a `failed` one, and counts a `partial` one as heard.
+- Journal: `redelivered_notices`, `{monitor id: {"recovery" | "cleared": status | "capped" | "ended"}}`; its count in the ping body.
 
 **A timer, not a task in the API process**, and **`TimeoutStartSec` is not decoration**: both for notifier's reasons (its monitors.md § The sweep).
 
 ## Who watches co-status
 
-**healthchecks.io, outside the cohort** ([#1](https://github.com/CannObserv/status/issues/1), [#13](https://github.com/CannObserv/status/issues/13), `src/core/heartbeat.py`). The spec (D10) shipped two unannounced failures: co-status stopping, and notifier being down. A third came with the API itself: a failed API was invisible until consumers went `missing`. Every production pass now pings three checks at `https://hc-ping.com/<ping-key>/<slug>`:
-
-| Check | Success ping | `/fail` | Silence past the 5-minute grace |
-|---|---|---|---|
-| `co-status-sweep` | The pass completed and committed. Body: the counts. | The pass raised, Postgres down included. Body: the exception's type, never its message. | Timer, VM or OOM killer |
-| `notifier-reachable` | notifier's `/health` answered in production, nothing was left `owed`, and nothing is `undelivered` or in `undelivered_notices` | Unreachable at the start of the pass, *n* alerts owed, *n* undelivered, *n* check-in notices undelivered: the body names each that applies, and counts `failed` and `partial` (per notice for the check-in's, `not_accepted` too: `1 report failed`, `1 recovery not_accepted`) | The sweep itself is not running |
-| `co-status-api` | `GET http://status:9000/ready`, the name consumers use, answered 200 from `production`. Body: the answer. | Still not, after asking every 2 s for 20 s. Body: the answer (`503 {…}`), or the error and its message (`ConnectError: All connection attempts failed`) | The sweep itself is not running |
-
-healthchecks alerts over its own email and Slack, **never through notifier**.
-
-- **A ping never fails a pass.** A failed ping is a `healthchecks ping … failed` warning in the journal; if it persists, the checks' silence is the alert.
-- **The key is a credential on `status-sweep.service` and `status-drift.service` alone** (D13): anyone holding it can report a dead sweep as alive. Without `/etc/status/hc-ping.key`, the sweep runs, warns every pass and pings nothing. The unit's `SetCredential=` fallback exists because a missing `LoadCredential=` file would otherwise fail the unit (243), and with it every timer.
-- **Why the API is watched from the sweep.** The API records check-ins. While it is down, consumers' check-ins fail, and after each one's grace the sweep reports it `missing` through notifier: a false alarm about the consumer, when the fault is co-status. The API is asked last, after the pass and its own pings, whatever the pass did, so a slow API never delays an alert. The 20-second retry rides out a restart: the forced pass of a deploy runs while uvicorn is still starting.
-- **What `co-status-api` cannot see.** The probe runs on the API's own host, so it never crosses the tailnet ACL. A consumer that the ACL blocks still goes `missing` while the check stays green.
-- **No `OnFailure=`.** Under `Restart=` it fires on every crash, even one the restart fixes, because systemd's default `RestartMode=normal` passes through `failed`. With `RestartMode=direct` it fires only once the unit gives up. It never fires for an API that is up but not ready, and a check fed only `/fail` never comes back up by itself. A failed unit cannot answer `/ready`, so the probe reports it one pass later ([plan](../plans/2026-10-01-watch-the-api.md)).
-- **Dev is deliberately unwatched.** The dev sweep pings nothing and asks nothing, and no dev unit has `OnFailure=`. `scripts/deploy.sh` verifies `:9001` on every deploy, and dev's callers see their own failures.
-- **`notifier-reachable` is broader than its name.** It also goes `/fail` when notifier *refuses* an alert: a revoked key (401), a monitor whose channels were all deleted, a 422. It stays down until that is fixed, and healthchecks alerts once per change of state, so a real outage starting meanwhile raises no new alert. A refused alert is still an alert that reaches no one, which is why it counts. The same goes for an alert, recovery, report or cleared notice notifier accepted and could not deliver, and for a recovery, report or cleared notice it never took: either holds the check down for up to 24 hours, including after a short outage ends. A recovery or cleared notice it never took usually clears in the next pass, once the sweep's resend gets an answer ([#169](https://github.com/CannObserv/status/issues/169)).
-
-**A fourth check watches what is deployed, not what runs: `co-status-drift`** ([#12](https://github.com/CannObserv/status/issues/12), `src/core/drift.py`). Since #9, pushed is not deployed. Every hour `status-drift.timer` asks GitHub how far the live release's `REVISION` is behind `origin/main`:
-
-- **Up** while live is `main`, behind only in paths that never run (`docs/`, `tests/`, `.github/`, the skills, `*.md`; a rename counts by either name, so a file moved out of code counts, [#26](https://github.com/CannObserv/status/issues/26)), or behind in code for under 8 h. The clock starts at the push that brought the code, from the `created_at` of its CI run, never from a commit date.
-- **`/fail`** past 8 h. The body names both builds, the push and `main`'s CI result: a red one is refused by the deploy gate ([#11](https://github.com/CannObserv/status/issues/11)), so the fix is CI, not a deploy. Also `/fail` at once when live is not on `main`, GitHub does not know it (404: `main` rewritten, or the repo no longer public), or it has no `REVISION`.
-- **`/log`** when GitHub cannot answer (unauthenticated, 60 requests an hour per address; a run costs 1 in sync or behind in docs, 2 behind in code, at most 10 past the grace). The check's state does not change; an outage longer than its 2-hour grace goes silent, and that alerts.
-- Production only, own unit, no database and no notifier key: GitHub never joins the sweep's failure modes. Dev is not checked; it is often ahead of `main` on purpose.
-
-**What is still open:** notifier being down is now *announced*, not closed. Missing alerts still wait for notifier. Recovery and cleared notices sent during the outage are surfaced, and resent under their keys for 24 hours once it answers ([#19](https://github.com/CannObserv/status/issues/19), [#169](https://github.com/CannObserv/status/issues/169)); one notifier accepted and failed to deliver is surfaced and not redelivered ([#8](https://github.com/CannObserv/status/issues/8)). A report is resent by the fault's next `alert`, if one comes ([#28](https://github.com/CannObserv/status/issues/28)). Only missing alerts are redelivered ([#10](https://github.com/CannObserv/status/issues/10)). A healthchecks.io outage produces false alarms, never silence.
+healthchecks.io, the API's probes and the drift check: [WATCHING.md](../WATCHING.md).
 
 ## Check the endpoint before the timer
 

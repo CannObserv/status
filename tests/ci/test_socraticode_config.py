@@ -82,8 +82,8 @@ VENDORED = {"skills-vendor/", "skills/", ".claude/skills/", ".skills/"}
 NESTED_CHECKOUTS = {".worktrees/", ".claude/worktrees/"}
 
 #: An indexer that follows symlinks would reach the vendored tree through a hook
-#: link, so each is excluded by name. The directory isn't: ``gh-env.sh`` (#92) is
-#: this repo's own and stays in the index.
+#: link, so each is excluded by name. The directory isn't: a hook of this repo's own
+#: would stay in the index. Every hook is a link since #180.
 HOOK_LINKS = ".claude/hooks/"
 
 #: Dated prose. It is out of the code index so it can't outrank source, and stays
@@ -290,7 +290,7 @@ def test_each_vendored_hook_link_is_excluded_by_name_and_own_hooks_are_indexed()
     """A link left in serves vendored code as status; excluding ``.claude/hooks/``
     whole would drop this repo's own hooks out of the index without a word."""
     ignored = _index_ignore_entries()
-    assert HOOK_LINKS not in ignored, "excludes gh-env.sh (#92) along with the links"
+    assert HOOK_LINKS not in ignored, "would exclude this repo's own hooks with the links"
     for entry in sorted(HOOKS_DIR.iterdir()):
         name = f"{HOOK_LINKS}{entry.name}"
         if entry.is_symlink():

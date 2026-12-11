@@ -78,7 +78,7 @@ Units read `/etc/status/` only: live `.env`, dev `dev.env` (`DEV_DATABASE_URL`).
 
 Source them with `. scripts/load_env.sh`; never word-split through `xargs`.
 
-`gh` needs no loading: `.claude/hooks/gh-env.sh` (SessionStart) exports `.env`'s `GH_TOKEN` to the session's Bash calls, read as data (#92). `GH_TOKEN_<REPO>` stay per call.
+`gh` needs no loading: `using-github-cli`'s SessionStart hook has each Bash call read `.env`'s `GH_TOKEN`, never onto a command line (#180). `GH_TOKEN_<REPO>` stay per call.
 
 **Telemetry** (#161, `~/.claude/settings.json`): Bash commands, Grep/Glob patterns, Read paths, subagent prompts and SocratiCode arguments go to `co-index` for 90 days, only known token shapes masked. Never put a key or token in a command: pass it by file or stdin (`rotate_key.py --verify-old @FILE`).
 

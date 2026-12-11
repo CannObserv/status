@@ -12,8 +12,9 @@ skills/
 .skills/
 
 # The hooks that are symlinks into skills-vendor/, by name: an indexer that follows
-# symlinks would reach the vendored tree through them. gh-env.sh is co-status's own
-# (#92) and stays in.
+# symlinks would reach the vendored tree through them. A hook of co-status's own would
+# stay in, so the directory is never excluded whole.
+.claude/hooks/gh-env.sh
 .claude/hooks/skills-submodule-update.sh
 .claude/hooks/socraticode-health.sh
 .claude/hooks/socraticode-reminder.sh

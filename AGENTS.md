@@ -82,7 +82,7 @@ Source them with `. scripts/load_env.sh`; never word-split through `xargs`.
 
 **Telemetry** (#161, `~/.claude/settings.json`): Bash commands, Grep/Glob patterns, Read paths, subagent prompts and SocratiCode arguments go to `co-index` for 90 days, only known token shapes masked. Never put a key or token in a command: pass it by file or stdin (`rotate_key.py --verify-old @FILE`).
 
-**`git push` authenticates through `using-github-cli`'s credential helper** (#184): registered once per clone in `.git/config`, for origin alone, it reads `.env`'s `GH_TOKEN` on each push. `could not read Username` means no helper answered: `bash skills/using-github-cli/scripts/install-git-credential.sh --check` from the main checkout ([HTTPS pushes](skills/using-github-cli/SKILL.md#https-pushes)). `push.sh`'s gate needs `TEST_DATABASE_URL`, and a worktree has no `.env`, so source the main checkout's: `. "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/load_env.sh" && bash skills/shipping-work/scripts/push.sh`.
+**`git push` authenticates through `using-github-cli`'s credential helper** (#184): registered once per clone in `.git/config`, for origin alone, it reads `.env`'s `GH_TOKEN` on each push. `could not read Username` means no helper answered: `bash skills/using-github-cli/scripts/install-git-credential.sh --check` from the main checkout (`skills/using-github-cli/SKILL.md` § HTTPS pushes). `push.sh`'s gate needs `TEST_DATABASE_URL`, and a worktree has no `.env`, so source the main checkout's: `. "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/load_env.sh" && bash skills/shipping-work/scripts/push.sh`.
 
 ## Common Commands
 

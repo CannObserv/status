@@ -48,7 +48,8 @@ if [[ ! -r $ENV_FILE ]]; then
 fi
 ETC_ENV=${PRE_SHIP_ETC_ENV:-/etc/status/.env}
 
-# The names a .env file assigns, by env-value.sh's grammar; never a value.
+# The names a .env file assigns, by env-value.sh's grammar (but any blanks
+# after `export`, as bash sourcing it would read them); never a value.
 env_names() {
   local line key
   [[ -r $1 ]] || return 0
@@ -56,7 +57,8 @@ env_names() {
     line=${line%$'\r'}
     line=${line#"${line%%[![:space:]]*}"}
     case $line in '' | \#*) continue ;; esac
-    line=${line#export }
+    # `export` and any blanks after it: bash sets the name either way.
+    if [[ $line =~ ^export[[:blank:]]+(.*)$ ]]; then line=${BASH_REMATCH[1]}; fi
     case $line in *=*) ;; *) continue ;; esac
     key=${line%%=*}
     key=${key%"${key##*[![:space:]]}"}

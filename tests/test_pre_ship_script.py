@@ -137,6 +137,25 @@ def test_no_other_value_from_either_env_file_reaches_the_gate(tmp_path: Path) ->
 
 
 @needs_vendor
+def test_a_name_after_export_and_any_blanks_is_dropped(tmp_path: Path) -> None:
+    """``export  KEY=v`` and ``export<TAB>KEY=v`` set ``KEY`` when ``load_env.sh``
+    sources the file, so an inherited value of either is not passed on (CR 3)."""
+    text = (
+        f"TEST_DATABASE_URL={TEST_URL}\nexport  GH_TOKEN_NOTIFIER=x\nexport\tANTHROPIC_API_KEY=x\n"
+    )
+    repo = _repo(tmp_path, text)
+    result, gate_env = _run(
+        repo,
+        tmp_path,
+        GH_TOKEN_NOTIFIER=SECRETS["GH_TOKEN_NOTIFIER"],
+        ANTHROPIC_API_KEY=SECRETS["ANTHROPIC_API_KEY"],
+    )
+    assert result.returncode == 0, result.stderr
+    assert "GH_TOKEN_NOTIFIER" not in gate_env
+    assert "ANTHROPIC_API_KEY" not in gate_env
+
+
+@needs_vendor
 def test_a_name_the_wrapper_uses_itself_changes_nothing(tmp_path: Path) -> None:
     """Names are removed from the gate's environment only, never the wrapper's own
     shell: an env file that happens to define one of its variables can't redirect it,

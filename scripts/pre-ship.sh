@@ -12,9 +12,10 @@
 #
 # - The value is read as data by using-github-cli's env-value.sh, never
 #   sourced. A linked worktree has no .env, so it is the primary checkout's.
-# - Every other name either env file defines is unset before the gate runs,
-#   so a shell that sourced load_env.sh, or the session's GH_TOKEN line,
-#   passes none of them on. Only names are read for that, never values.
+# - Every other name either env file defines is removed from the gate's
+#   environment (env -u at the exec, never this shell's own variables), so a
+#   shell that sourced load_env.sh, or the session's GH_TOKEN line, passes
+#   none of them on. Only names are read for that, never values.
 # - PRE_SHIP_ENV_NAMES carries the name into the gate's stamp key; empty,
 #   it tells the gate to record no pass. GATE_STAMP_INPUTS, unless already
 #   chosen, names the .env read, so editing it invalidates a recorded pass
@@ -65,9 +66,11 @@ env_names() {
   done <"$1"
 }
 
+# The names this script hands the gate itself are kept.
+DROP=()
 while IFS= read -r name; do
-  # A readonly name (UID) can't be unset, and was never the file's to set.
-  [[ $name == "$WANT" ]] || unset "$name" 2>/dev/null || true
+  case $name in "$WANT" | PRE_SHIP_ENV_NAMES | GATE_STAMP_INPUTS) continue ;; esac
+  DROP+=(-u "$name")
 done < <(env_names "$ETC_ENV"; env_names "$ENV_FILE")
 
 rc=0
@@ -85,4 +88,4 @@ if [[ -z ${GATE_STAMP_INPUTS:-} && ! -f .skills/gate-stamp-inputs ]]; then
   export GATE_STAMP_INPUTS=$ENV_FILE
 fi
 
-exec bash "$DELEGATE" "$@"
+exec env ${DROP[@]+"${DROP[@]}"} bash "$DELEGATE" "$@"

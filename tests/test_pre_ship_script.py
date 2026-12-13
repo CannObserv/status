@@ -137,6 +137,21 @@ def test_no_other_value_from_either_env_file_reaches_the_gate(tmp_path: Path) ->
 
 
 @needs_vendor
+def test_a_name_the_wrapper_uses_itself_changes_nothing(tmp_path: Path) -> None:
+    """Names are removed from the gate's environment only, never the wrapper's own
+    shell: an env file that happens to define one of its variables can't redirect it,
+    and the names it hands the gate survive (CR 1)."""
+    clashes = "ENV_FILE=/nowhere\nREADER=/nowhere\nDELEGATE=/nowhere\nWANT=OTHER\n"
+    repo = _repo(tmp_path, ENV_TEXT + clashes + "PRE_SHIP_ENV_NAMES=x\n")
+    result, gate_env = _run(repo, tmp_path, ENV_FILE="inherited")
+    assert result.returncode == 0, result.stderr
+    assert "WARN" not in result.stderr
+    assert gate_env["TEST_DATABASE_URL"] == TEST_URL
+    assert gate_env["PRE_SHIP_ENV_NAMES"] == "TEST_DATABASE_URL"
+    assert "ENV_FILE" not in gate_env
+
+
+@needs_vendor
 def test_from_a_linked_worktree_the_primary_checkouts_env_is_read(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     _git(repo, "worktree", "add", "-q", "-b", "wt", ".worktrees/wt")

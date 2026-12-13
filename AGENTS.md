@@ -82,7 +82,7 @@ Source them with `. scripts/load_env.sh`; never word-split through `xargs`.
 
 **Telemetry** (#161, `~/.claude/settings.json`): Bash commands, Grep/Glob patterns, Read paths, subagent prompts and SocratiCode arguments go to `co-index` for 90 days, only known token shapes masked. Never put a key or token in a command: pass it by file or stdin (`rotate_key.py --verify-old @FILE`).
 
-**`git push` has no credentials here, `push.sh`'s included** (#137): git has no `credential.helper` and the token reaches only gh, through the session's env, so a bare push fails rc 128. `push.sh` runs `git push` itself (no `-c`), so pass gh as git's helper through the env; `GIT_CONFIG_VALUE_0=` first empties the helper list, so gh alone answers, from `GH_TOKEN`, storing nothing and printing no token. The gate needs `.env`, which a worktree lacks, so source the main checkout's: `. "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/load_env.sh" && GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= GIT_CONFIG_KEY_1=credential.helper GIT_CONFIG_VALUE_1='!gh auth git-credential' bash skills/shipping-work/scripts/push.sh`.
+**`git push` authenticates through `using-github-cli`'s credential helper** (#184): registered once per clone in `.git/config`, for origin alone, it reads `.env`'s `GH_TOKEN` on each push. `could not read Username` means it is missing: `install-git-credential.sh --check` from the main checkout ([HTTPS pushes](skills/using-github-cli/SKILL.md#https-pushes)). `push.sh`'s gate needs `TEST_DATABASE_URL`, and a worktree has no `.env`, so source the main checkout's: `. "$(git rev-parse --path-format=absolute --git-common-dir)/../scripts/load_env.sh" && bash skills/shipping-work/scripts/push.sh`.
 
 ## Common Commands
 

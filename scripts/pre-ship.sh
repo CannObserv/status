@@ -79,7 +79,11 @@ if [[ $rc -eq 0 ]]; then
   export "$WANT=$value"
   export PRE_SHIP_ENV_NAMES=$WANT
 else
-  echo "WARN: no $WANT in $ENV_FILE; the tests that need it fail, and no pass is recorded" >&2
+  if [[ -n ${!WANT:-} ]]; then
+    echo "WARN: no $WANT in $ENV_FILE; the caller's is used, and no pass is recorded" >&2
+  else
+    echo "WARN: no $WANT in $ENV_FILE, nor from the caller; the tests that need it fail, and no pass is recorded" >&2
+  fi
   export PRE_SHIP_ENV_NAMES=""
 fi
 unset value

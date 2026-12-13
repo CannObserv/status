@@ -191,6 +191,7 @@ def test_without_the_value_the_gate_still_runs_and_records_no_pass(
     result, gate_env = _run(repo, tmp_path)
     assert result.returncode == 0, result.stderr
     assert "WARN" in result.stderr and "TEST_DATABASE_URL" in result.stderr
+    assert "fail" in result.stderr
     assert gate_env["PRE_SHIP_ENV_NAMES"] == ""
     assert "TEST_DATABASE_URL" not in gate_env
     _no_secret_printed(result)
@@ -201,6 +202,8 @@ def test_a_caller_test_database_url_stands_when_env_has_none(tmp_path: Path) -> 
     repo = _repo(tmp_path, "GH_TOKEN=ghp_repo_secret\n")
     result, gate_env = _run(repo, tmp_path, TEST_DATABASE_URL=TEST_URL)
     assert result.returncode == 0, result.stderr
+    # The warning says the caller's value is used, not that the tests fail (CR 2).
+    assert "the caller's is used" in result.stderr and "fail" not in result.stderr
     assert gate_env["TEST_DATABASE_URL"] == TEST_URL
     assert gate_env["PRE_SHIP_ENV_NAMES"] == ""
 

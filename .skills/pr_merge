@@ -1,0 +1,4 @@
+# A pr-mode ship merges once every check on its pushed head is green, then
+# pulls, shows next steps and cleans up, in one "ship it" (gregoryfoster/skills#760).
+# Nobody reviews this repo's PRs. Read by shipping-work's pr-merge.sh. Absent: `review`.
+on-green

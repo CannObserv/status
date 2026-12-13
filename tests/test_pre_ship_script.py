@@ -198,6 +198,19 @@ def test_a_stamp_input_already_chosen_is_kept(tmp_path: Path) -> None:
 
 
 @needs_vendor
+@pytest.mark.parametrize("parent", ["a b", "a:b", "a*b"])
+def test_a_path_gate_stamp_would_split_or_glob_is_not_named(tmp_path: Path, parent: str) -> None:
+    """gate-stamp splits ``GATE_STAMP_INPUTS`` on ``:`` and globs each piece, so such
+    a path would hash as absent and a pass would outlive an edited ``.env``; its
+    default is left instead (CR 4)."""
+    repo = _repo(tmp_path / parent)
+    result, gate_env = _run(repo, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert gate_env["TEST_DATABASE_URL"] == TEST_URL
+    assert "GATE_STAMP_INPUTS" not in gate_env
+
+
+@needs_vendor
 @pytest.mark.parametrize(
     "env_text", [None, "GH_TOKEN=ghp_repo_secret\n"], ids=["no-env-file", "no-key"]
 )

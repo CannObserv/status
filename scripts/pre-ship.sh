@@ -90,8 +90,15 @@ else
 fi
 unset value
 
+# gate-stamp splits the list on `:` and globs each piece unquoted, so a path
+# with a blank, `:` or a glob character would hash as absent; its default
+# stands for one of those.
 if [[ -z ${GATE_STAMP_INPUTS:-} && ! -f .skills/gate-stamp-inputs ]]; then
-  export GATE_STAMP_INPUTS=$ENV_FILE
+  if [[ $ENV_FILE == *[[:space:]:*?[]* ]]; then
+    echo "NOTE: $ENV_FILE can't be a gate-stamp input as spelled; gate-stamp's default is used" >&2
+  else
+    export GATE_STAMP_INPUTS=$ENV_FILE
+  fi
 fi
 
 exec env ${DROP[@]+"${DROP[@]}"} bash "$DELEGATE" "$@"

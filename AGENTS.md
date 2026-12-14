@@ -119,7 +119,7 @@ Dangling symlinks (fresh clone, new worktree): `bash .skills/doctor.sh`.
 ```
 Types: feat, fix, refactor, docs, test, chore. Notifier issues are written `notifier#N` in code and docs (`CannObserv/notifier#N` in GitHub text, where it links).
 
-**Merging:** work lands on `main` through a PR merged on GitHub (`.skills/merge_mode` = `pr`), never a local merge and push. Nobody reviews: "ship it" merges on green CI (`.skills/pr_merge` = `on-green`, skills#760).
+**Merging:** work lands on `main` through a PR merged on GitHub (`.skills/merge_mode` = `pr`), never a local merge and push; a ruleset refuses one (#182). Nobody reviews: "ship it" merges on green CI (`.skills/pr_merge` = `on-green`, skills#760).
 
 **Date & time:** all UTC. ISO 8601: `YYYY-MM-DDTHH:MM:SS.ffffffZ` (timestamps), `YYYY-MM-DD` (dates).
 

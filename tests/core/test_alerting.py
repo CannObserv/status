@@ -28,6 +28,7 @@ from src.core.alerting import (
     NoDeliverableChannel,
     NotifierUnavailable,
     RedeliveryCapped,
+    RedeliveryTimedOut,
     TemplateRejected,
     alerter_from_environment,
     cleared_key,
@@ -480,6 +481,36 @@ class TestRedeliver:
             await alerter.redeliver("01J0000000000000000000DISP")
         assert isinstance(caught.value.__cause__, MalformedResponse)
         assert route.call_count == 1
+
+    async def test_a_read_timeout_is_an_attempt_most_likely_spent(self, alerter, notifier):
+        """notifier had the request and runs it to commit anyway (#179)."""
+        route = notifier.post(REDELIVER).mock(side_effect=httpx2.ReadTimeout("slow channel"))
+        with pytest.raises(RedeliveryTimedOut) as caught:
+            await alerter.redeliver("01J0000000000000000000DISP")
+        assert isinstance(caught.value.__cause__, httpx2.ReadTimeout)
+        assert route.call_count == 1
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            httpx2.ConnectTimeout("no answer"),
+            httpx2.PoolTimeout("no connection"),
+            httpx2.WriteTimeout("not sent"),
+            httpx2.ConnectError("refused"),
+            httpx2.RemoteProtocolError("closed"),
+        ],
+        ids=lambda e: type(e).__name__,
+    )
+    async def test_any_other_transport_failure_spent_nothing(self, alerter, notifier, failure):
+        """Only a read timeout counts as an attempt spent (#179)."""
+        notifier.post(REDELIVER).mock(side_effect=failure)
+        with pytest.raises(NotifierUnavailable) as caught:
+            await alerter.redeliver("01J0000000000000000000DISP")
+        assert not isinstance(caught.value, RedeliveryTimedOut)
+
+    def test_timed_out_is_unavailable(self):
+        """Callers that do not tell it apart still leave it due, as before."""
+        assert issubclass(RedeliveryTimedOut, NotifierUnavailable)
 
     def test_capped_is_a_rejection(self):
         """Callers that only care whether a record came back catch one family."""

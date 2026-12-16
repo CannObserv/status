@@ -323,6 +323,16 @@ def redelivery_due(attempt: int, started_at: datetime) -> datetime:
     return _as_utc(started_at) + REDELIVERY_DELAYS[index]
 
 
+def redelivery_after_timeout(now: datetime) -> datetime:
+    """When to redeliver after a call notifier took and did not answer in time.
+
+    That call most likely spent an attempt, of a number co-status cannot
+    read without spending another, so it waits the longest delay: a channel
+    slow enough to time out is usually down (#179).
+    """
+    return _as_utc(now) + REDELIVERY_DELAYS[-1]
+
+
 def should_redeliver(monitor: Monitor, now: datetime) -> bool:
     """Whether this pass should redeliver the monitor's last missing alert.
 

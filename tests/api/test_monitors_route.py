@@ -555,7 +555,7 @@ class TestRecovery:
     async def test_a_due_redelivery_is_left_to_the_sweep(
         self, api, headers, monitor, notifier, db_session
     ):
-        """One redelivery can take ~8 s per failed channel: past a check-in's budget (#10)."""
+        """One redelivery can take 60 s per failed channel: past a check-in's budget (#10)."""
         await _make_missing(db_session, monitor["id"])
         row = await _row(db_session, monitor["id"])
         row.last_alert_status = "failed"

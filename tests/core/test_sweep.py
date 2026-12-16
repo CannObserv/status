@@ -470,6 +470,7 @@ class TestTheRedelivery:
         "failure",
         [
             httpx2.ConnectError("refused"),
+            httpx2.ConnectTimeout("no answer"),
             httpx2.Response(503),
             httpx2.Response(401, json={"detail": "no"}),
         ],
@@ -483,6 +484,40 @@ class TestTheRedelivery:
         assert monitor.last_alert_redeliver_at == NOW + timedelta(minutes=1)
         assert report.undelivered == {str(monitor.id): "failed"}
         assert report.redelivered == {}
+
+    async def test_a_timed_out_redelivery_counts_as_an_attempt(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """notifier ran it anyway: asking every pass would spend the cap in
+        minutes. The count is unknown, so the longest delay (#179)."""
+        monitor = await self._undelivered(db_session, tenant, alerter, notifier)
+        retried = NOW + timedelta(minutes=1)
+        notifier.redeliver.mock(side_effect=httpx2.ReadTimeout("slow channel"))
+
+        report = await sweep_monitors(db_session, alerter, retried)
+        await sweep_monitors(db_session, alerter, retried + timedelta(minutes=59))
+
+        assert notifier.redeliver.call_count == 1
+        assert monitor.last_alert_redeliver_at == retried + timedelta(minutes=60)
+        assert monitor.last_alert_status == "failed"
+        assert report.redelivered == {}
+        assert report.undelivered == {str(monitor.id): "failed"}
+
+    async def test_after_a_timeout_the_next_answer_respaces_it(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """The next call reads notifier's real state, the timed-out attempt included."""
+        monitor = await self._undelivered(db_session, tenant, alerter, notifier)
+        timed_out = NOW + timedelta(minutes=1)
+        notifier.redeliver.mock(side_effect=httpx2.ReadTimeout("slow channel"))
+        await sweep_monitors(db_session, alerter, timed_out)
+        notifier.redelivering("succeeded")
+
+        report = await sweep_monitors(db_session, alerter, timed_out + timedelta(minutes=60))
+
+        assert report.redelivered == {str(monitor.id): "succeeded"}
+        assert report.undelivered == {}
+        assert monitor.last_alert_redeliver_at is None
 
     async def test_nothing_is_redelivered_when_notifier_did_not_answer_health(
         self, db_session, tenant, alerter, notifier
@@ -551,7 +586,7 @@ class TestTheRedelivery:
     async def test_the_window_defers_the_rest_oldest_due_first(
         self, db_session, tenant, alerter, notifier, monkeypatch
     ):
-        """A redelivery can take ~8 s per failed channel, and the unit has 120 s."""
+        """A redelivery can take 10 s, the client's timeout, and the unit has 120 s."""
         ids = [f"01J000000000000000000DSP{n:02d}" for n in range(3)]
         for n, dispatch_id in enumerate(ids):
             await _save(
@@ -1342,6 +1377,7 @@ class TestTheRedeliveredNotice:
         "failure",
         [
             httpx2.ConnectError("refused"),
+            httpx2.ConnectTimeout("no answer"),
             httpx2.Response(503),
             httpx2.Response(401, json={"detail": "no"}),
         ],
@@ -1362,6 +1398,26 @@ class TestTheRedeliveredNotice:
         assert report.redelivered_notices == {}
         event = await _fresh(db_session, event)
         assert (event.dispatch_status, event.redeliver_at) == ("failed", NOW)
+
+    async def test_a_timed_out_redelivery_counts_as_an_attempt(
+        self, db_session, tenant, alerter, notifier
+    ):
+        """As a missing alert's (#179): the longest delay, from now."""
+        monitor = await _quiet(db_session, tenant, interval_seconds=86400)
+        event = await _undelivered_notice(db_session, monitor)
+        notifier.redeliver.mock(side_effect=httpx2.ReadTimeout("slow channel"))
+
+        report = await sweep_monitors(db_session, alerter, NOW)
+        await sweep_monitors(db_session, alerter, NOW + timedelta(minutes=59))
+
+        assert notifier.redeliver.call_count == 1
+        assert report.redelivered_notices == {}
+        assert report.undelivered_notices == {str(monitor.id): {"recovery": "failed"}}
+        event = await _fresh(db_session, event)
+        assert (event.dispatch_status, event.redeliver_at) == (
+            "failed",
+            NOW + timedelta(minutes=60),
+        )
 
     async def test_a_recovery_ends_once_the_monitor_is_missing_again(
         self, db_session, tenant, alerter, notifier

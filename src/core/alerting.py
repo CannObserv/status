@@ -81,6 +81,16 @@ class NotifierUnavailable(AlertNotAccepted):
     """
 
 
+class RedeliveryTimedOut(NotifierUnavailable):
+    """``redeliver()`` sent its request and notifier did not answer in time.
+
+    notifier still runs it to commit: a client giving up cancels nothing
+    there. So an attempt was most likely spent against its per-channel cap,
+    and the sweep counts it as one (#179). A read timeout only: a connect,
+    pool or write timeout reached nothing.
+    """
+
+
 class AlertRejected(AlertNotAccepted):
     """notifier refused the request: a 4xx other than unknown channels, or a
     3xx, which is not a dispatch and no sign that one landed (#165)."""
@@ -380,11 +390,15 @@ class Alerter:
         notifier no longer has), and :class:`NotifierUnavailable` as ``send``
         does, on an answer it could not read too (#165). Never retried here
         or in the SDK: each call can spend an attempt against notifier's
-        per-channel cap. Sweep only — one call can take about 8 s per failed
-        channel, more than a check-in's budget.
+        per-channel cap. :class:`RedeliveryTimedOut` when notifier took the
+        request and did not answer within the client's timeout (#179).
+        Sweep only: notifier sends to failed channels one after another, each
+        for up to 60 s, far past a check-in's budget.
         """
         try:
             dispatch = await self._client.redeliver(dispatch_id)
+        except httpx2.ReadTimeout as exc:
+            raise RedeliveryTimedOut(f"notifier redeliver timed out: {exc!r}") from exc
         except (httpx2.TransportError, ServerError, RateLimited) as exc:
             raise NotifierUnavailable(f"notifier redeliver unreachable: {exc!r}") from exc
         except MalformedResponse as exc:

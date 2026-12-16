@@ -11,12 +11,14 @@ Mirrors the shape of test_systemd_unit.py and test_dev_systemd_unit.py: the
 production sweep must carry the production opt-in, the dev sweep must never.
 """
 
+import inspect
 import os
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
+from notifier_client import NotifierClient
 
 from src.core import db_safety, heartbeat, sweep
 
@@ -159,10 +161,17 @@ class TestScheduling:
 
     def test_redeliveries_and_the_heartbeat_fit_the_bound(self):
         """#10: no redelivery starts past REDELIVERY_WINDOW into the pass. 30 s is
-        left for the one still in flight (~8 s per failed channel) and the commit."""
+        left for the one still in flight and the commit: notifier can take 60 s
+        per failed channel, but co-status waits only the SDK's timeout (#179)."""
         heartbeat_seconds = heartbeat.API_WINDOW_SECONDS + 3 * heartbeat.PING_TIMEOUT_SECONDS
         window = sweep.REDELIVERY_WINDOW.total_seconds()
         assert window + heartbeat_seconds <= _seconds(PROD_SERVICE, "TimeoutStartSec") - 30
+
+    def test_the_one_in_flight_waits_inside_the_margin(self):
+        """#179: alerter_from_environment takes notifier-client's default timeout;
+        an SDK that raised it past the 30 s margin would let systemd kill the pass."""
+        timeout = inspect.signature(NotifierClient).parameters["timeout"].default
+        assert timeout < 30
 
 
 class TestScript:

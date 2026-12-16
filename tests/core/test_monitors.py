@@ -28,6 +28,7 @@ from src.core.monitors import (
     missing_notification,
     opens_fault,
     recovery_notification,
+    redelivery_after_timeout,
     redelivery_due,
     report_due,
     should_alert,
@@ -287,6 +288,15 @@ class TestRedeliveryDue:
 
     def test_an_attempt_below_one_reads_as_the_first(self):
         assert redelivery_due(0, NOW) == NOW + timedelta(minutes=1)
+
+
+class TestRedeliveryAfterTimeout:
+    """A redelivery notifier did not answer in time spent an attempt of
+    unknown number, so the next waits the longest delay (#179)."""
+
+    def test_the_longest_delay_from_now(self):
+        assert redelivery_after_timeout(NOW) == NOW + REDELIVERY_DELAYS[-1]
+        assert redelivery_after_timeout(NOW) == NOW + timedelta(minutes=60)
 
 
 class TestShouldRedeliver:

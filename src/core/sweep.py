@@ -20,8 +20,10 @@ notifier, which retries only the channels that failed, under the same
 dispatch. Spaced by :data:`~src.core.monitors.REDELIVERY_DELAYS` from
 notifier's own attempts, until it is delivered — which takes the monitor out
 of ``undelivered`` in that pass — or notifier caps it with a 409. Only here,
-after every alert of the pass is sent, never on the check-in path: one
-redelivery can take about 8 s per failed channel.
+after every alert of the pass is sent, never on the check-in path: notifier
+sends to a dispatch's failed channels one after another, each for up to 60 s.
+One that notifier took and did not answer in time counts as an attempt, and
+waits the longest delay (#179).
 
 The check-in path's notices, recovery, report and cleared (#28), have no
 pass of their own (#8). The route keeps each one's status on its
@@ -69,6 +71,7 @@ from src.core.alerting import (
     NoDeliverableChannel,
     NotifierUnavailable,
     RedeliveryCapped,
+    RedeliveryTimedOut,
     missing_key,
     within_budget,
 )
@@ -81,6 +84,7 @@ from src.core.monitors import (
     MonitorState,
     _as_utc,
     missing_notification,
+    redelivery_after_timeout,
     should_alert,
     should_redeliver,
 )
@@ -95,10 +99,11 @@ NOTICE_WINDOW = timedelta(hours=24)
 
 #: No redelivery starts later than this into the pass — counted from its
 #: start, so slow sends spend it too; the rest stay due for the next pass.
-#: One can take ~8 s per failed channel, and the unit has
-#: ``TimeoutStartSec=120`` for the pass and the heartbeat after it (#10,
-#: ``tests/deploy/test_sweep_units.py``). One already sent is never
-#: cancelled: it could land at notifier and spend an attempt unrecorded.
+#: notifier can take 60 s per failed channel, but co-status waits only the
+#: SDK's 10 s timeout, and the unit has ``TimeoutStartSec=120`` for the pass
+#: and the heartbeat after it (#10, ``tests/deploy/test_sweep_units.py``).
+#: One already sent is never cancelled: it could land at notifier and spend
+#: an attempt unrecorded. One that times out is counted as spent (#179).
 REDELIVERY_WINDOW = timedelta(seconds=45)
 
 #: :attr:`SweepReport.redelivered`'s value for a dispatch notifier capped.
@@ -271,6 +276,10 @@ async def _redeliver(
             f"missing alert for {monitor.name} capped by notifier; no more redeliveries "
             f"(channels {', '.join(exc.channel_ids) or 'unnamed'})",
             extra=extra,
+        )
+    except RedeliveryTimedOut as exc:
+        monitor.last_alert_redeliver_at = _timed_out(
+            f"missing alert for {monitor.name}", exc, now, extra
         )
     except AlertNotAccepted as exc:
         if isinstance(exc, AlertRejected) and exc.status_code == 404:
@@ -531,6 +540,9 @@ async def _redeliver_notice(
             f"(channels {', '.join(exc.channel_ids) or 'unnamed'})",
             extra=extra,
         )
+    except RedeliveryTimedOut as exc:
+        at = _timed_out(f"{notice.kind} notice for {monitor.name}", exc, now, extra)
+        await _schedule_redelivery(session, notice, at)
     except AlertNotAccepted as exc:
         if isinstance(exc, AlertRejected) and exc.status_code == 404:
             # notifier no longer has it: asking again cannot bring it back.
@@ -550,16 +562,39 @@ async def _redeliver_notice(
         _note_redelivered(report, notice, delivery.status)
 
 
+def _timed_out(what: str, exc: RedeliveryTimedOut, now: datetime, extra: dict) -> datetime:
+    """When to redeliver *what* after notifier took the call and did not
+    answer in time; the one rule for missing alerts and notices alike (#179).
+
+    notifier ran it anyway, so it counts as an attempt: left due, the next
+    pass would ask again and spend notifier's cap in minutes. The next call
+    reads notifier's real state, a delivery that landed meanwhile included.
+    """
+    at = redelivery_after_timeout(now)
+    logger.error(
+        f"redelivery of {what} timed out; counted as an attempt, next at {at.isoformat()}: {exc}",
+        extra=extra,
+    )
+    return at
+
+
 async def _stop_redelivering(session: AsyncSession, notice: _CheckinNotice) -> None:
     """Redeliver *notice* no more. It keeps its status, and is reported until
     :data:`NOTICE_WINDOW` ends or a later one of its kind is delivered."""
+    await _schedule_redelivery(session, notice, None)
+
+
+async def _schedule_redelivery(
+    session: AsyncSession, notice: _CheckinNotice, at: datetime | None
+) -> None:
+    """Redeliver *notice* at *at*, or never when ``None``; its status stays."""
     await session.execute(
         update(MonitorEvent)
         .where(MonitorEvent.id == notice.id)
-        .values(redeliver_at=null())
+        .values(redeliver_at=null() if at is None else at)
         .execution_options(synchronize_session=False)
     )
-    notice.redeliver_at = None
+    notice.redeliver_at = at
 
 
 async def _expire_copies(session: AsyncSession, since: datetime) -> None:

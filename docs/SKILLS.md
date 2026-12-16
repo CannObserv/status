@@ -4,7 +4,7 @@ What [AGENTS.md § Agent Skills](../AGENTS.md#agent-skills) vendors, and how it 
 
 ## Vendored skills
 
-- **`gregoryfoster/skills`** (`skills-vendor/gregoryfoster-skills/`): `adopting-dependabot`, `coordinating-epics`, `curating-context`, `enforcing-architecture`, `init-socraticode`, `maintaining-host-disk`, `managing-skills`, `orchestrating-issue-backlog`, `patching-hosts`, `reviewing-architecture`, `reviewing-code-python-fastapi`, `shipping-work`, `using-git-worktrees`, `using-github-cli`, `using-mayfly-chat`, `writing-plans`.
+- **`gregoryfoster/skills`** (`skills-vendor/gregoryfoster-skills/`): `adopting-dependabot`, `coordinating-epics`, `curating-context`, `enforcing-architecture`, `init-socraticode`, `maintaining-host-disk`, `managing-skills`, `orchestrating-issue-backlog`, `patching-hosts`, `reviewing-architecture`, `reviewing-code` (detects the stack; replaced `reviewing-code-python-fastapi`, #202), `shipping-work`, `using-git-worktrees`, `using-github-cli`, `using-mayfly-chat`, `writing-plans`.
 - **`obra/superpowers`** (`skills-vendor/obra-superpowers/`): `brainstorming`, `dispatching-parallel-agents`, `subagent-driven-development`, `systematic-debugging`, `test-driven-development`, `verification-before-completion`, `writing-skills`. Its `writing-plans` and `using-git-worktrees` are not linked; gregoryfoster's hold those names.
 
 ## Kept fresh

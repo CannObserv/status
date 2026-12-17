@@ -82,3 +82,17 @@ async def test_without_a_key_it_still_runs_and_says_so(seen, tmp_path, caplog):
         assert await check_drift.main({"CREDENTIALS_DIRECTORY": str(tmp_path)}) == 0
     assert seen["pings"] == []
     assert any(CREDENTIAL_NAME in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("clock", ["walk_limit", ""])
+async def test_the_journal_line_names_the_clock(seen, credentials, caplog, monkeypatch, clock):
+    """So a reader of the journal need not parse the body for "or later" (#204)."""
+
+    async def assess(live, *, now):
+        return Verdict(Signal.FAIL, "body", clock=clock)
+
+    monkeypatch.setattr(check_drift, "assess", assess)
+    with caplog.at_level("INFO"):
+        await check_drift.main(credentials)
+    (record,) = [r for r in caplog.records if r.name == check_drift.logger.name]
+    assert record.clock == clock

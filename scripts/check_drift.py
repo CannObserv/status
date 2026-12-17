@@ -30,7 +30,10 @@ async def main(environ: Mapping[str, str] = os.environ) -> int:
     verdict = await assess(live, now=datetime.now(UTC))
     # /log too: GitHub silent for hours is what the RUNBOOK's silent row looks for (CR 5).
     level = logger.info if verdict.signal is Signal.UP else logger.warning
-    level(f"drift check: {verdict.body}", extra={"build": live, "signal": verdict.signal.name})
+    level(
+        f"drift check: {verdict.body}",
+        extra={"build": live, "signal": verdict.signal.name, "clock": verdict.clock},
+    )
     key = read_credential(CREDENTIAL_NAME, environ)
     if not key:
         logger.warning(

@@ -24,6 +24,7 @@ import asyncio
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Literal
 
 import httpx2
 
@@ -44,7 +45,8 @@ GITHUB_API = "https://api.github.com/repos/CannObserv/status"
 RUNS_PATH = "actions/workflows/ci.yml/runs?event=push&branch=main&per_page=100"
 #: At most this many extra compares to find the push that brought code. Past
 #: it, the first push left unchecked starts the clock: the earliest the code
-#: can have come, so an alert sooner, never later (CR 1).
+#: can have come, so an alert sooner, never later (CR 1). The body says so, "or
+#: later", and the clock is ``walk_limit`` (#204).
 WALK_LIMIT = 8
 #: Every call together, inside the unit's ``TimeoutStartSec``.
 CHECK_TIMEOUT_SECONDS = 60.0
@@ -58,6 +60,12 @@ COMPARE_FILES_LIMIT = 300
 _IGNORED_DIRS = ("docs/", "tests/", ".github/", ".claude/", "skills/", "skills-vendor/", ".skills/")
 _IGNORED_FILES = {".gitmodules", ".gitignore", ".pre-commit-config.yaml", "LICENSE"}
 
+#: How the clock's push was found (#204): ``measured``, a push known to bring
+#: code; ``within_grace``, a push inside the grace, never walked past, so up
+#: either way; ``walk_limit``, the first push past :data:`WALK_LIMIT`, which
+#: brought the code or a later one did; ``""``, a verdict with no clock.
+Clock = Literal["measured", "within_grace", "walk_limit", ""]
+
 
 @dataclass(frozen=True)
 class Verdict:
@@ -65,6 +73,8 @@ class Verdict:
 
     signal: Signal
     body: str
+    #: How the clock's push was found, so the journal need not be parsed (#204).
+    clock: Clock = ""
 
 
 @dataclass(frozen=True)
@@ -153,21 +163,28 @@ def tip_ci(runs: Mapping, tip: str) -> str:
     return newest["conclusion"] or "nothing"
 
 
-def lagging(live: str, compare: Mapping, since: Push, *, ci: str, now: datetime) -> Verdict:
+def lagging(
+    live: str, compare: Mapping, since: Push, *, ci: str, now: datetime, clock: Clock
+) -> Verdict:
     """The verdict for live behind in code, the clock started at the push *since*.
 
     Within the grace nothing is walked, so *since* is the oldest push since live,
     which may be docs only: the body names the clock, never "the code since" (CR 4).
+    Past the walk limit, the code came with *since* or later, and the body says
+    so: its age is the most the code can have waited (#204).
     """
     age = now - since.at
+    bound = clock == "walk_limit"
     body = (
-        f"{_ahead(live, compare)}, the clock started at the push of {format_utc_iso(since.at)} "
-        f"({age / timedelta(hours=1):.1f} h ago; grace {GRACE / timedelta(hours=1):.0f} h)"
+        f"{_ahead(live, compare)}, the clock started at the push of {format_utc_iso(since.at)}"
+        f"{' or later' if bound else ''} ({age / timedelta(hours=1):.1f} h ago; "
+        f"grace {GRACE / timedelta(hours=1):.0f} h"
+        f"{f'; walk limit {WALK_LIMIT} reached' if bound else ''})"
     )
     if age <= GRACE:
-        return Verdict(Signal.UP, body)
+        return Verdict(Signal.UP, body, clock)
     remedy = "scripts/deploy.sh" if ci == "success" else "deploy.sh refuses it until CI passes"
-    return Verdict(Signal.FAIL, f"{body}. main's CI: {ci} — {remedy}")
+    return Verdict(Signal.FAIL, f"{body}. main's CI: {ci} — {remedy}", clock)
 
 
 class GitHubSilent(Exception):
@@ -216,28 +233,32 @@ async def _assess(client: httpx2.AsyncClient, live: str, now: datetime) -> Verdi
         return verdict
     runs = await _get(client, RUNS_PATH)
     found = pushes(compare, runs)
-    since = found[0]
+    # One push is main's own, which first_look found to count.
+    since, clock = found[0], "measured" if len(found) == 1 else "within_grace"
     if now - since.at > GRACE:
-        since = await _first_counting(client, live, found, now)
-    return lagging(live, compare, since, ci=tip_ci(runs, compare["commits"][-1]["sha"]), now=now)
+        since, clock = await _first_counting(client, live, found, now)
+    ci = tip_ci(runs, compare["commits"][-1]["sha"])
+    return lagging(live, compare, since, ci=ci, now=now, clock=clock)
 
 
 async def _first_counting(
     client: httpx2.AsyncClient, live: str, found: list[Push], now: datetime
-) -> Push:
+) -> tuple[Push, Clock]:
     """The oldest push whose diff from *live* counts; ``main``'s (the last) is known to.
 
-    Past :data:`WALK_LIMIT`, the first push not asked about: every one before it
-    is known not to count, so the code came with it at the earliest. A push
-    inside the grace ends the walk too: it, or a newer one, brought the code,
-    and the verdict is up either way (CR 14).
+    Past :data:`WALK_LIMIT`, the first push not asked about (``walk_limit``):
+    every one before it is known not to count, so the code came with it at the
+    earliest. A push inside the grace ends the walk too (``within_grace``): it,
+    or a newer one, brought the code, and the verdict is up either way (CR 14).
     """
     for push in found[:-1][:WALK_LIMIT]:
         if now - push.at <= GRACE:
-            return push
+            return push, "within_grace"
         if diff_counts(await _get(client, f"compare/{live}...{push.sha}")):
-            return push
-    return found[min(WALK_LIMIT, len(found) - 1)]
+            return push, "measured"
+    if len(found) - 1 > WALK_LIMIT:
+        return found[WALK_LIMIT], "walk_limit"
+    return found[-1], "measured"
 
 
 async def _get(client: httpx2.AsyncClient, path: str) -> Mapping:

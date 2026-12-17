@@ -248,7 +248,7 @@ class TestLagging:
     def test_within_grace_is_up(self):
         """The clock's push, never "in code since": unwalked, it may be docs only (CR 4)."""
         since = Push(sha(1), NOW - GRACE + timedelta(minutes=1))
-        verdict = lagging(LIVE, compare(1, 2), since, ci="success", now=NOW)
+        verdict = lagging(LIVE, compare(1, 2), since, ci="success", now=NOW, clock="within_grace")
         assert verdict.signal is Signal.UP
         assert verdict.body == (
             f"live {LIVE}, main {sha(2)[:12]}: 2 commits ahead, the clock started at the push "
@@ -257,7 +257,7 @@ class TestLagging:
 
     def test_past_grace_fails_and_names_mains_ci(self):
         since = Push(sha(1), NOW - GRACE - timedelta(minutes=30))
-        verdict = lagging(LIVE, compare(1), since, ci="failure", now=NOW)
+        verdict = lagging(LIVE, compare(1), since, ci="failure", now=NOW, clock="measured")
         assert verdict.signal is Signal.FAIL
         assert verdict.body.endswith(
             "(8.5 h ago; grace 8 h). main's CI: failure — deploy.sh refuses it until CI passes"
@@ -265,12 +265,43 @@ class TestLagging:
 
     def test_past_grace_with_green_ci_says_deploy(self):
         since = Push(sha(1), NOW - timedelta(days=2))
-        verdict = lagging(LIVE, compare(1), since, ci="success", now=NOW)
+        verdict = lagging(LIVE, compare(1), since, ci="success", now=NOW, clock="measured")
         assert verdict.body.endswith("main's CI: success — scripts/deploy.sh")
 
     def test_one_commit_is_singular(self):
         since = Push(sha(1), NOW)
-        assert "1 commit ahead," in lagging(LIVE, compare(1), since, ci="success", now=NOW).body
+        verdict = lagging(LIVE, compare(1), since, ci="success", now=NOW, clock="measured")
+        assert "1 commit ahead," in verdict.body
+
+    @pytest.mark.parametrize("clock", ["measured", "within_grace"])
+    def test_a_clock_found_says_so_in_the_verdict_alone(self, clock):
+        since = Push(sha(1), NOW - timedelta(hours=1))
+        verdict = lagging(LIVE, compare(1, 2), since, ci="success", now=NOW, clock=clock)
+        assert verdict.clock == clock
+        assert verdict.body.endswith("(1.0 h ago; grace 8 h)"), "the body is unchanged"
+
+    def test_past_the_walk_limit_the_clock_is_a_bound(self):
+        """The code came with *since* or later: its age is the most it can have waited (#204)."""
+        since = Push(sha(1), NOW - timedelta(days=2))
+        verdict = lagging(LIVE, compare(1, 2), since, ci="success", now=NOW, clock="walk_limit")
+        assert verdict.signal is Signal.FAIL
+        assert verdict.clock == "walk_limit"
+        assert verdict.body == (
+            f"live {LIVE}, main {sha(2)[:12]}: 2 commits ahead, the clock started at the push "
+            f"of 2026-09-30T22:00:00Z or later (48.0 h ago; grace 8 h; walk limit 8 reached). "
+            "main's CI: success — scripts/deploy.sh"
+        )
+
+    def test_within_the_grace_a_bound_still_says_so(self):
+        since = Push(sha(1), NOW - timedelta(hours=1))
+        verdict = lagging(LIVE, compare(1, 2), since, ci="success", now=NOW, clock="walk_limit")
+        assert verdict.signal is Signal.UP
+        assert verdict.body.endswith("or later (1.0 h ago; grace 8 h; walk limit 8 reached)")
+
+
+class TestVerdict:
+    def test_a_verdict_with_no_clock_names_none(self):
+        assert Verdict(Signal.UP, "live x is main").clock == ""
 
 
 @pytest.fixture
@@ -313,7 +344,16 @@ class TestAssess:
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.UP
         assert "1.0 h ago" in verdict.body
+        assert verdict.clock == "measured", "one push since live is main's own, which counts"
         assert len(github.calls) == 2
+
+    async def test_pushes_within_grace_unwalked_are_within_grace(self, github):
+        _route_compare(github, "main", compare(1, 2))
+        _route_runs(github, runs(run(1, NOW - timedelta(hours=2)), run(2, NOW)))
+        verdict = await assess(LIVE, now=NOW)
+        assert verdict.signal is Signal.UP
+        assert verdict.clock == "within_grace"
+        assert verdict.body.endswith("(2.0 h ago; grace 8 h)")
 
     async def test_code_past_grace_fails(self, github):
         _route_compare(github, "main", compare(1))
@@ -321,6 +361,7 @@ class TestAssess:
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.FAIL
         assert "main's CI: success" in verdict.body
+        assert verdict.clock == "measured"
         assert len(github.calls) == 2
 
     async def test_old_docs_then_new_code_starts_the_clock_at_the_code(self, github):
@@ -331,6 +372,7 @@ class TestAssess:
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.UP
         assert "1.0 h ago" in verdict.body
+        assert verdict.clock == "measured", "the walk reached main's own push"
 
     async def test_old_code_then_new_docs_is_late(self, github):
         _route_compare(github, "main", compare(1, 2))
@@ -338,7 +380,9 @@ class TestAssess:
         _route_compare(github, sha(1), compare(1))
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.FAIL
-        assert "48.0 h ago" in verdict.body
+        assert "48.0 h ago; grace 8 h). main's CI" in verdict.body, "within the limit, unchanged"
+        assert "or later" not in verdict.body
+        assert verdict.clock == "measured"
 
     @staticmethod
     def _docs_pushes_then_code(github, third: timedelta):
@@ -382,6 +426,7 @@ class TestAssess:
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.UP
         assert "1.0 h ago" in verdict.body
+        assert verdict.clock == "within_grace"
         assert not asked_about_2.called
 
     async def test_the_walk_stops_at_its_limit_at_the_first_push_unchecked(
@@ -392,13 +437,58 @@ class TestAssess:
         self._docs_pushes_then_code(github, timedelta(days=2))
         verdict = await assess(LIVE, now=NOW)
         assert verdict.signal is Signal.FAIL, "the code may be as old as push 3"
-        assert "48.0 h ago" in verdict.body
+        assert "or later (48.0 h ago; grace 8 h; walk limit 2 reached)" in verdict.body
+        assert verdict.clock == "walk_limit"
         assert len(github.calls) == 2 + 2
 
     async def test_past_the_limit_recent_code_is_not_late(self, github, monkeypatch):
         monkeypatch.setattr(drift, "WALK_LIMIT", 2)
         self._docs_pushes_then_code(github, timedelta(hours=1))
-        assert (await assess(LIVE, now=NOW)).signal is Signal.UP
+        verdict = await assess(LIVE, now=NOW)
+        assert verdict.signal is Signal.UP
+        assert verdict.body.endswith("or later (1.0 h ago; grace 8 h; walk limit 2 reached)")
+        assert verdict.clock == "walk_limit"
+
+    @staticmethod
+    def _docs_pushes_before_main(github, n: int) -> None:
+        """*n* docs-only pushes, push *i* (20 - *i*) days ago; main's (code) 10 h ago."""
+        _route_compare(github, "main", compare(*range(1, n + 2)))
+        _route_runs(
+            github,
+            runs(
+                *(run(i, NOW - timedelta(days=20 - i)) for i in range(1, n + 1)),
+                run(n + 1, NOW - timedelta(hours=10)),
+            ),
+        )
+        for i in range(1, n + 1):
+            _route_compare(github, sha(i), compare(i, files=["docs/a.md"]))
+
+    async def test_more_docs_pushes_than_the_walk_limit_make_the_clock_a_bound(self, github):
+        """replicator's case (#204): at the shipped limit, the body says it did not measure."""
+        assert drift.WALK_LIMIT == 8
+        self._docs_pushes_before_main(github, drift.WALK_LIMIT + 1)
+        verdict = await assess(LIVE, now=NOW)
+        assert verdict.signal is Signal.FAIL
+        assert verdict.clock == "walk_limit"
+        assert verdict.body == (
+            f"live {LIVE}, main {sha(10)[:12]}: 10 commits ahead, the clock started at the push "
+            f"of 2026-09-21T22:00:00Z or later (264.0 h ago; grace 8 h; walk limit 8 reached). "
+            "main's CI: success — scripts/deploy.sh"
+        )
+        assert len(github.calls) == 2 + drift.WALK_LIMIT
+
+    async def test_exactly_the_walk_limit_of_docs_pushes_reaches_mains_own(self, github):
+        """Every push before main's was checked: main's own brought the code, measured."""
+        self._docs_pushes_before_main(github, drift.WALK_LIMIT)
+        verdict = await assess(LIVE, now=NOW)
+        assert verdict.signal is Signal.FAIL
+        assert verdict.clock == "measured"
+        assert verdict.body == (
+            f"live {LIVE}, main {sha(9)[:12]}: 9 commits ahead, the clock started at the push "
+            f"of 2026-10-02T12:00:00Z (10.0 h ago; grace 8 h). "
+            "main's CI: success — scripts/deploy.sh"
+        )
+        assert len(github.calls) == 2 + drift.WALK_LIMIT
 
 
 class TestAssessWhenGitHubCannotSay:

@@ -52,7 +52,9 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # ECR Public's copy of the Official Image, not Docker Hub: an outage of
+        # Docker Hub's auth service fails this pull before any step runs (#208).
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: status
           POSTGRES_PASSWORD: status
@@ -146,7 +148,9 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # ECR Public's copy of the Official Image, not Docker Hub: an outage of
+        # Docker Hub's auth service fails this pull before any step runs (#208).
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: status
           POSTGRES_PASSWORD: status

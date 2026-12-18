@@ -30,6 +30,10 @@ filed about. The rest are conditions a reader cannot see in the YAML:
   skips, and nor does a push to ``main``: that run is the one ``deploy.sh``
   reads (#11). ``lint`` and ``migrations`` never skip; the local gate runs no
   alembic.
+* **No image is pulled from Docker Hub** (#208, gregoryfoster/skills#793).
+  When ``auth.docker.io`` fails, every pull fails at *Initialize containers*,
+  before any step runs. That turns ``main`` red and blocks ``deploy.sh``
+  with nothing wrong in the code.
 """
 
 import os
@@ -274,6 +278,101 @@ def test_database_services_are_waited_for(ci, job_name):
     """Without a health check the job races container startup, and the failure
     surfaces as an intermittent red — the hardest kind to attribute."""
     assert "pg_isready" in postgres(ci["jobs"][job_name])["options"]
+
+
+# Docker Hub (#208), ported from init-project-fastapi's test-ci-workflow.py
+# (gregoryfoster/skills#793, #797). Credentials don't help: they ask the same
+# token service. For an Official Image, public.ecr.aws/docker/library/<name>
+# serves the same one, anonymously.
+
+DOCKER_HUB = {
+    "docker.io",
+    "index.docker.io",
+    "registry-1.docker.io",
+    "registry.hub.docker.com",
+}
+#: An image this repo pulls from Docker Hub on purpose, the reason beside it.
+DOCKER_HUB_ALLOWED: set[str] = set()
+HUB_ADVICE = (
+    "pulled from Docker Hub, whose auth outages fail the job before any step "
+    "runs; use another registry or name it in DOCKER_HUB_ALLOWED"
+)
+
+
+def registry(image: str) -> str:
+    """Where an image is pulled from, by Docker's reference grammar: the first
+    component names a registry only with a `.`, `:` or capital in it, or as
+    `localhost` (distribution/reference's splitDockerDomain)."""
+    first, slash, _ = image.partition("/")
+    named = "." in first or ":" in first or first != first.lower()
+    if slash and (named or first == "localhost"):
+        return first
+    return "docker.io"
+
+
+def images(doc: dict) -> list[tuple[str, str]]:
+    """Every image a job pulls before its steps run: container, services and
+    `docker://` steps, as (where, image)."""
+    found = []
+    for job_id, job in doc["jobs"].items():
+        container = job.get("container")
+        if container:
+            image = container.get("image") if isinstance(container, dict) else container
+            found.append((f"{job_id}.container", image))
+        for svc_id, svc in (job.get("services") or {}).items():
+            image = svc.get("image") if isinstance(svc, dict) else svc
+            found.append((f"{job_id}.services.{svc_id}", image))
+        for step in steps(job):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("docker://"):
+                found.append((f"{job_id}.uses", uses.removeprefix("docker://")))
+    # GitHub starts no service, and pulls nothing, for an empty image.
+    return [(where, str(image)) for where, image in found if image]
+
+
+def unreadable(image: str) -> bool:
+    """An expression where the registry is named: nothing in the file says
+    where it pulls from. One past the first `/` leaves the registry readable."""
+    return "${{" in image.partition("/")[0]
+
+
+def from_docker_hub(image: str) -> bool:
+    if image in DOCKER_HUB_ALLOWED:
+        return False
+    return unreadable(image) or registry(image) in DOCKER_HUB
+
+
+@pytest.mark.parametrize(
+    ("image", "hub"),
+    [
+        ("postgres:16", True),
+        ("library/postgres:16", True),
+        ("docker.io/library/postgres:16", True),
+        ("registry-1.docker.io/library/postgres:16", True),
+        ("${{ vars.REGISTRY }}/postgres:16", True),
+        ("public.ecr.aws/docker/library/postgres:16", False),
+        ("ghcr.io/owner/image:1", False),
+        ("localhost/image:1", False),
+        ("localhost:5000/image:1", False),
+        ("public.ecr.aws/${{ vars.REPO }}:16", False),
+    ],
+)
+def test_docker_hub_is_read_by_the_reference_grammar(image, hub):
+    """A bare name and `library/` resolve to Docker Hub as surely as
+    `docker.io/` does."""
+    assert from_docker_hub(image) is hub
+
+
+@pytest.mark.parametrize("workflow", sorted(WORKFLOWS.glob("*.y*ml")), ids=lambda p: p.stem)
+def test_no_image_is_pulled_from_docker_hub(workflow):
+    """Every workflow, not just ci.yml: the next one added is covered the day
+    it appears."""
+    hub = [
+        f"{where}: {image}{' (registry not readable from the file)' if unreadable(image) else ''}"
+        for where, image in images(load(workflow))
+        if from_docker_hub(image)
+    ]
+    assert not hub, f"{workflow.name}: {HUB_ADVICE}: {'; '.join(hub)}"
 
 
 # The local-gate attestation (#133, gregoryfoster/skills#688).

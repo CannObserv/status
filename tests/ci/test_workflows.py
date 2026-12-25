@@ -11,7 +11,7 @@ filed about. The rest are conditions a reader cannot see in the YAML:
 
 * **Both databases must be named with a ``_test`` suffix.** ``db_safety``
   matches the suffix, not a substring, and every connection crosses it,
-  ``alembic/env.py``'s included (#15). A service container named ``status``
+  ``alembic/env.py``'s included (#15). A Postgres holding one named ``status``
   fails the whole suite at fixture setup, or the migrations job at
   ``upgrade head``, with what reads like a security refusal rather than the
   config typo it is.
@@ -34,11 +34,18 @@ filed about. The rest are conditions a reader cannot see in the YAML:
   When ``auth.docker.io`` fails, every pull fails at *Initialize containers*,
   before any step runs. That turns ``main`` red and blocks ``deploy.sh``
   with nothing wrong in the code.
+* **Nor does a database hang on one registry** (#228, gregoryfoster/skills#854).
+  ``services:`` takes one image, and ECR Public refuses pulls too. A step runs
+  ``scripts/ci_service.sh``, which tries a second registry when the first
+  refuses. The script is the vendored skill's, never edited here.
 """
 
+import hashlib
 import os
+import re
 import shlex
 import subprocess
+import warnings
 from pathlib import Path
 
 import pytest
@@ -47,6 +54,8 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CI = WORKFLOWS / "ci.yml"
+#: Starts a job's database, from a second registry when the first refuses (#228).
+SERVICE = REPO_ROOT / "scripts" / "ci_service.sh"
 
 # PyYAML resolves a bare `on:` key to the boolean True (the YAML 1.1 "Norway
 # problem"). GitHub Actions means the string. Look up both rather than
@@ -80,12 +89,24 @@ def run_tokens(job: dict) -> list[str]:
     return [token for step in steps(job) for token in shlex.split(step.get("run", ""))]
 
 
+def only_step(job: dict, **match) -> dict:
+    found = [s for s in steps(job) if all(s.get(k) == v for k, v in match.items())]
+    assert len(found) == 1, f"{match}: {len(found)} steps"
+    return found[0]
+
+
 def postgres(job: dict) -> dict:
-    return job["services"]["postgres"]
+    return only_step(job, id="postgres")
+
+
+def service_options(job: dict, option: str) -> list[str]:
+    """Every value the job's Postgres step gives ci_service.sh for *option*."""
+    words = shlex.split(postgres(job)["run"])
+    return [value for word, value in zip(words, words[1:]) if word == option]
 
 
 def service_env(job: dict) -> dict:
-    return postgres(job)["env"]
+    return dict(pair.split("=", 1) for pair in service_options(job, "--env"))
 
 
 @pytest.fixture(scope="module")
@@ -273,16 +294,64 @@ def test_every_job_bounds_its_own_runtime(workflow):
         assert job.get("timeout-minutes"), f"{workflow.name}:{name} has no timeout"
 
 
-@pytest.mark.parametrize("job_name", ["test", "migrations"], ids=["test", "migrations"])
+#: The jobs that need a database.
+DATABASE_JOBS = ("test", "migrations")
+
+
+@pytest.mark.parametrize("job_name", DATABASE_JOBS)
+def test_database_jobs_start_postgres_through_ci_service(ci, job_name):
+    """Said outright: with no `services:` left, the Docker Hub guard below
+    would pass on a job that asks for no image at all (#228)."""
+    job = ci["jobs"][job_name]
+    script, *_ = shlex.split(postgres(job)["run"])[1:]
+    assert script == "$GITHUB_WORKSPACE/scripts/ci_service.sh"
+    assert service_options(job, "--image") == ["postgres:16"]
+    assert service_options(job, "--publish") == ["5432:5432"]
+
+
+def test_no_job_uses_services(ci):
+    """`services:` takes one image: its registry refusing the pull fails the
+    job before any step runs, and `main` has no verdict (#228)."""
+    assert [name for name, job in ci["jobs"].items() if "services" in job] == []
+
+
+@pytest.mark.parametrize("job_name", DATABASE_JOBS)
 def test_database_services_are_waited_for(ci, job_name):
     """Without a health check the job races container startup, and the failure
-    surfaces as an intermittent red — the hardest kind to attribute."""
-    assert "pg_isready" in postgres(ci["jobs"][job_name])["options"]
+    surfaces as an intermittent red — the hardest kind to attribute. Over TCP
+    (`-h`): while the image initialises, a temporary server answers on the
+    socket alone, then stops."""
+    job = ci["jobs"][job_name]
+    (check,) = service_options(job, "--health-cmd")
+    env = service_env(job)
+    assert shlex.split(check) == [
+        *("pg_isready", "-h", "127.0.0.1"),
+        *("-U", env["POSTGRES_USER"], "-d", env["POSTGRES_DB"]),
+    ]
+
+
+@pytest.mark.parametrize("job_name", DATABASE_JOBS)
+def test_the_database_starts_before_anything_uses_it(ci, job_name):
+    job = steps(ci["jobs"][job_name])
+    users = [i for i, s in enumerate(job) if re.search(r"pytest|alembic", s.get("run", ""))]
+    assert job.index(postgres(ci["jobs"][job_name])) < min(users)
+
+
+@pytest.mark.parametrize("job_name", DATABASE_JOBS)
+def test_a_failed_job_prints_postgres_log(ci, job_name):
+    """`services:` printed it when the job ended; a step's container doesn't.
+    Last, so that any step's failure reaches it."""
+    job = ci["jobs"][job_name]
+    step = only_step(job, name="Postgres's log")
+    assert step == steps(job)[-1]
+    assert step["if"] == "${{ failure() && steps.postgres.outcome == 'success' }}"
+    assert shlex.split(step["run"]) == ["docker", "logs", *service_options(job, "--name")]
 
 
 # Docker Hub (#208), ported from init-project-fastapi's test-ci-workflow.py
-# (gregoryfoster/skills#793, #797). Credentials don't help: they ask the same
-# token service. For an Official Image, public.ecr.aws/docker/library/<name>
+# (gregoryfoster/skills#793, #797, #854). Credentials don't help: they ask the
+# same token service. ci_service.sh picks the registries for an image a step
+# starts; for any other Official Image, public.ecr.aws/docker/library/<name>
 # serves the same one, anonymously.
 
 DOCKER_HUB = {
@@ -330,6 +399,36 @@ def images(doc: dict) -> list[tuple[str, str]]:
     return [(where, str(image)) for where, image in found if image]
 
 
+def asked_images(doc: dict) -> list[tuple[str, str]]:
+    """Every `--image` a step gives ci_service.sh, as (where, image). An
+    expression reads as `$EXPR`, which the script takes in a tag only. An image
+    in a step's own `docker run` or `docker pull` isn't read."""
+    found = []
+    for job_id, job in doc["jobs"].items():
+        for step in steps(job):
+            run = str(step.get("run", ""))
+            if SERVICE.name not in run:
+                continue
+            run = re.sub(r"\$\{\{.*?\}\}", "$EXPR", run).replace("\\\n", " ")
+            words = shlex.split(run, comments=True)
+            asked = [value for word, value in zip(words, words[1:]) if word == "--image"]
+            found += [(f"{job_id}.{SERVICE.name}", image) for image in asked or [""]]
+    return found
+
+
+def service_pulls(doc: dict, script: Path = SERVICE) -> list[tuple[str, str]]:
+    """What ci_service.sh would pull for each step that runs it, by its own
+    answer, so an edit to its registries is read too. A refusal fails."""
+    pulled = []
+    for where, image in asked_images(doc):
+        asked = subprocess.run(
+            ["bash", str(script), "--refs", image], capture_output=True, text=True
+        )
+        assert asked.returncode == 0, f"{where}: {asked.stderr.strip()}"
+        pulled += [(where, ref) for ref in asked.stdout.split()]
+    return pulled
+
+
 def unreadable(image: str) -> bool:
     """An expression where the registry is named: nothing in the file says
     where it pulls from. One past the first `/` leaves the registry readable."""
@@ -367,12 +466,117 @@ def test_docker_hub_is_read_by_the_reference_grammar(image, hub):
 def test_no_image_is_pulled_from_docker_hub(workflow):
     """Every workflow, not just ci.yml: the next one added is covered the day
     it appears."""
+    doc = load(workflow)
     hub = [
         f"{where}: {image}{' (registry not readable from the file)' if unreadable(image) else ''}"
-        for where, image in images(load(workflow))
+        for where, image in images(doc) + service_pulls(doc)
         if from_docker_hub(image)
     ]
     assert not hub, f"{workflow.name}: {HUB_ADVICE}: {'; '.join(hub)}"
+
+
+def asking(image: str) -> dict:
+    """A workflow whose one step asks ci_service.sh for *image*."""
+    run = f'bash "$GITHUB_WORKSPACE/scripts/ci_service.sh" --image {image} --name db'
+    return {"jobs": {"test": {"steps": [{"run": run}]}}}
+
+
+def test_the_guard_reads_what_ci_service_would_pull(tmp_path):
+    """Two registries, neither Docker Hub; and a copy edited to try Docker Hub
+    is seen, since the script is asked rather than assumed."""
+    pulled = [image for _, image in service_pulls(asking("postgres:16"))]
+    assert pulled == [
+        "mirror.gcr.io/library/postgres:16",
+        "public.ecr.aws/docker/library/postgres:16",
+    ]
+    assert not any(from_docker_hub(image) for image in pulled)
+
+    edited = tmp_path / SERVICE.name
+    edited.write_text(SERVICE.read_text().replace("mirror.gcr.io/library/", "docker.io/library/"))
+    pulled = [image for _, image in service_pulls(asking("postgres:16"), edited)]
+    assert [from_docker_hub(image) for image in pulled] == [True, False]
+
+
+@pytest.mark.parametrize("image", ["docker.io/library/postgres:16", "${{ vars.IMAGE }}", "''"])
+def test_ci_service_is_never_told_the_registry(image):
+    """A Docker Hub name, or an image nothing in the file states, is refused."""
+    with pytest.raises(AssertionError, match="is not <name:tag>|is no Official Image"):
+        service_pulls(asking(image))
+
+
+# The scripts copied from init-project-fastapi (#228, gregoryfoster/skills#854,
+# #877). The skill's own guard skips a copy that is missing, or that has lost
+# its marker, since a repo may have a script of its own by that name. Here a
+# job runs each, so both fail.
+
+VENDORED = "skills-vendor/*/skills/init-project-fastapi/assets"
+COPIED = ("ci_service.sh",)
+
+
+def marker(name: str) -> str:
+    return f"# init-project-fastapi-{Path(name).stem.replace('_', '-')}"
+
+
+def copy_version(text: str, mark: str) -> int:
+    """A copied script's version; 0 for one from before it had a marker."""
+    found = re.search(rf"(?m)^{mark}: version (\d+)$", text)
+    return int(found[1]) if found else 0
+
+
+def is_declared_own(text: str, mark: str) -> bool:
+    """Whether the marker lines were replaced by a reason to keep an edit."""
+    return re.search(rf"(?m)^{mark}: this repo's own, [^\s<]", text) is not None
+
+
+def is_unedited(text: str, mark: str) -> bool:
+    """Whether the text hashes to the digest it records, that digest zeroed."""
+    line = re.compile(rf"(?m)^({mark}-sha256: )(.*)$")
+    recorded = line.search(text)
+    digest = hashlib.sha256(line.sub(rf"\g<1>{'0' * 64}", text).encode()).hexdigest()
+    return recorded is not None and recorded[2] == digest
+
+
+@pytest.mark.parametrize("name", COPIED)
+def test_a_copied_script_is_the_skills_own_and_current(name):
+    """A copy is never edited here: the next one would drop the edit. A lag
+    only warns, so a submodule bump's own PR stays green, and it's seen only
+    where skills-vendor/ is checked out, which CI doesn't do. The script's
+    header calls this file tests/ci/test_ci_workflow.py, its name upstream."""
+    text = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+    mark = marker(name)
+    if is_declared_own(text, mark):
+        pytest.skip(f"scripts/{name} is declared this repo's own")
+    assert is_unedited(text, mark), (
+        f"{name} was edited by hand: restore it from {VENDORED}/{name}, and raise the "
+        "change on gregoryfoster/skills. To keep the edit, put this in place of its marker "
+        f"lines: {mark}: this repo's own, <reason>"
+    )
+    mine = copy_version(text, mark)
+    for path in sorted(REPO_ROOT.glob(f"{VENDORED}/{name}")):
+        theirs = copy_version(path.read_text(encoding="utf-8"), mark)
+        if theirs > mine:
+            warnings.warn(
+                f"scripts/{name} is version {mine}, the vendored skill's is version {theirs}: "
+                f"cp {path.relative_to(REPO_ROOT)} scripts/{name}",
+                stacklevel=1,
+            )
+
+
+def test_a_hand_edit_of_a_copied_script_is_seen():
+    """One changed line, a dropped digest and a whole rewrite each read as
+    edited. Only a reason, not the placeholder, declares a copy our own."""
+    mark = marker("a_script.sh")
+    zeroed = f"#!/usr/bin/env bash\n{mark}: version 3\n{mark}-sha256: {'0' * 64}\necho hi\n"
+    signed = zeroed.replace("0" * 64, hashlib.sha256(zeroed.encode()).hexdigest())
+    assert is_unedited(signed, mark)
+    assert copy_version(signed, mark) == 3
+    assert not is_unedited(signed.replace("echo hi", "echo ho"), mark)
+    assert not is_unedited(re.sub(rf"(?m)^{mark}-sha256: .*\n", "", signed), mark)
+    assert not is_unedited("echo rewritten\n", mark)
+
+    assert not is_declared_own(signed, mark)
+    assert not is_declared_own(f"{mark}: this repo's own, <reason>\n", mark)
+    assert is_declared_own(f"{mark}: this repo's own, it needs a third registry\n", mark)
 
 
 # The local-gate attestation (#133, gregoryfoster/skills#688).
@@ -389,12 +593,6 @@ SKIP_TERMS = (
 
 #: The shell Actions runs a bash `run:` with.
 ACTIONS_BASH = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"]
-
-
-def only_step(job: dict, **match) -> dict:
-    found = [s for s in steps(job) if all(s.get(k) == v for k, v in match.items())]
-    assert len(found) == 1, f"{match}: {len(found)} steps"
-    return found[0]
 
 
 def attest_step(ci: dict) -> dict:
@@ -440,11 +638,17 @@ def test_the_suite_skips_only_when_attested_on_a_humans_pr(ci):
 
 def test_nothing_else_can_skip(ci):
     """Step-level: a skipped step leaves `test` success. lint and migrations
-    never skip (the local gate runs no alembic), and no job carries an `if:`."""
+    never skip (the local gate runs no alembic), and no job carries an `if:`.
+    Postgres's log runs only on a failure, so it skips no check."""
+    allowed = {
+        "lint": set(),
+        "test": {"attest", "Run tests", "Postgres's log"},
+        "migrations": {"Postgres's log"},
+    }
     for name, job in ci["jobs"].items():
         assert "if" not in job, name
         conditional = {s.get("id") or s.get("name") for s in steps(job) if "if" in s}
-        assert conditional == ({"attest", "Run tests"} if name == "test" else set()), name
+        assert conditional == allowed[name], name
 
 
 @pytest.mark.parametrize(

@@ -562,14 +562,21 @@ def test_a_copied_script_is_the_skills_own_and_current(name):
             )
 
 
-@pytest.mark.parametrize("name", COPIED)
-def test_a_hand_edit_of_a_copied_script_is_seen(name):
-    """One changed line, a dropped digest or a whole rewrite each read as edited."""
-    text, mark = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8"), marker(name)
-    assert is_unedited(text, mark)
-    assert not is_unedited(text + "# a line\n", mark)
-    assert not is_unedited(re.sub(rf"(?m)^{mark}-sha256: .*\n", "", text), mark)
-    assert not is_unedited("#!/usr/bin/env bash\necho rewritten\n", mark)
+def test_a_hand_edit_of_a_copied_script_is_seen():
+    """One changed line, a dropped digest and a whole rewrite each read as
+    edited. Only a reason, not the placeholder, declares a copy our own."""
+    mark = marker("a_script.sh")
+    zeroed = f"#!/usr/bin/env bash\n{mark}: version 3\n{mark}-sha256: {'0' * 64}\necho hi\n"
+    signed = zeroed.replace("0" * 64, hashlib.sha256(zeroed.encode()).hexdigest())
+    assert is_unedited(signed, mark)
+    assert copy_version(signed, mark) == 3
+    assert not is_unedited(signed.replace("echo hi", "echo ho"), mark)
+    assert not is_unedited(re.sub(rf"(?m)^{mark}-sha256: .*\n", "", signed), mark)
+    assert not is_unedited("echo rewritten\n", mark)
+
+    assert not is_declared_own(signed, mark)
+    assert not is_declared_own(f"{mark}: this repo's own, <reason>\n", mark)
+    assert is_declared_own(f"{mark}: this repo's own, it needs a third registry\n", mark)
 
 
 # The local-gate attestation (#133, gregoryfoster/skills#688).

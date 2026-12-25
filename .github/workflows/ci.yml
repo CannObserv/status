@@ -50,27 +50,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        # ECR Public's copy of the Official Image, not Docker Hub: an outage of
-        # Docker Hub's auth service fails this pull before any step runs (#208).
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: status
-          POSTGRES_PASSWORD: status
-          # The _test suffix is load-bearing, not cosmetic. src/core/db_safety.py
-          # classifies a database by the suffix of its *name*, and
-          # get_database_url() is the chokepoint every connection crosses. A
-          # container named `status` fails the whole suite at fixture setup
-          # with a production-refusal error that reads nothing like a typo.
-          POSTGRES_DB: status_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U status"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       TEST_DATABASE_URL: postgresql+asyncpg://status:status@localhost:5432/status_test
     steps:
@@ -85,6 +64,24 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --locked
+      # Not `services:`, which takes one image: its registry refusing the pull
+      # fails the job before any step runs (#228). The script tries
+      # mirror.gcr.io, then ECR Public, never Docker Hub (#208). It is the
+      # vendored init-project-fastapi's; never edit the copy.
+      #
+      # The _test suffix is load-bearing, not cosmetic. src/core/db_safety.py
+      # classifies a database by the suffix of its *name*, and
+      # get_database_url() is the chokepoint every connection crosses. A
+      # database named `status` fails the whole suite at fixture setup
+      # with a production-refusal error that reads nothing like a typo.
+      - name: start Postgres
+        id: postgres
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci_service.sh" --image postgres:16 --name postgres
+          --publish 5432:5432
+          --env POSTGRES_USER=status --env POSTGRES_PASSWORD=status
+          --env POSTGRES_DB=status_test
+          --health-cmd "pg_isready -h 127.0.0.1 -U status -d status_test"
       # Did the local gate pass on exactly this PR's head? (#133,
       # gregoryfoster/skills#688) With .skills/attest-local-gate on,
       # shipping-work's push.sh posts `gate/local` = success once pre-ship.sh
@@ -139,6 +136,10 @@ jobs:
               && (github.event.pull_request.user.type == 'Bot'
                   || github.event.pull_request.head.repo.full_name != github.repository))
         run: uv run pytest
+      # The server's side of a failure, which `services:` printed itself.
+      - name: Postgres's log
+        if: ${{ failure() && steps.postgres.outcome == 'success' }}
+        run: docker logs postgres
 
   migrations:
     # The one gate the test suite structurally cannot be. tests/conftest.py
@@ -146,25 +147,6 @@ jobs:
     # never surfaces in pytest — it surfaces on deploy.
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      postgres:
-        # ECR Public's copy of the Official Image, not Docker Hub: an outage of
-        # Docker Hub's auth service fails this pull before any step runs (#208).
-        image: public.ecr.aws/docker/library/postgres:16
-        env:
-          POSTGRES_USER: status
-          POSTGRES_PASSWORD: status
-          # Deliberately its own database, and empty. Reusing the test job's
-          # would work until create_all ran first, then fail `upgrade head`
-          # on "relation already exists".
-          POSTGRES_DB: status_migrations_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U status"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       # No STATUS_ALLOW_PROD_DB. alembic/env.py crosses src/core/db_safety.py
       # (#15), and the database's _test suffix is what lets it through.
@@ -177,7 +159,24 @@ jobs:
           enable-cache: true
       - name: Install dependencies
         run: uv sync --locked
+      # A step, not `services:`, as in `test` (#228).
+      #
+      # Deliberately its own database, and empty. Reusing the test job's
+      # would work until create_all ran first, then fail `upgrade head`
+      # on "relation already exists".
+      - name: start Postgres
+        id: postgres
+        run: >-
+          bash "$GITHUB_WORKSPACE/scripts/ci_service.sh" --image postgres:16 --name postgres
+          --publish 5432:5432
+          --env POSTGRES_USER=status --env POSTGRES_PASSWORD=status
+          --env POSTGRES_DB=status_migrations_test
+          --health-cmd "pg_isready -h 127.0.0.1 -U status -d status_migrations_test"
       - name: Migrate an empty database from scratch
         run: uv run alembic upgrade head
       - name: Fail on model/migration drift
         run: uv run alembic check
+      # The server's side of a failure, which `services:` printed itself.
+      - name: Postgres's log
+        if: ${{ failure() && steps.postgres.outcome == 'success' }}
+        run: docker logs postgres

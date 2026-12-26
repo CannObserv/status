@@ -30,7 +30,7 @@ Environment=PYTHONDONTWRITEBYTECODE=1
 
 Environment=STATUS_BACKUP_BUCKET=co-gcs-status-backup
 # The co-status-backup monitor, tenant co-status, on this co-status. Not a secret.
-Environment=STATUS_BACKUP_MONITOR_ID=
+Environment=STATUS_BACKUP_MONITOR_ID=01MAT37B42QQB8FS23VHT1XMXD
 
 # Both keys as credentials (D13): systemd reads each root-only file and gives
 # the run a private copy, gone when it exits. No fallback for the GCS key:

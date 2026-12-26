@@ -64,7 +64,7 @@ It prints three reports:
 
 It also takes `CONNECT` on `status`, `status_dev` and `status_test` away from PUBLIC. Only `status`, which owns them, and `postgres` log in here, and neither used that grant. **Run it again after any `createdb` of the three:** a new database lets PUBLIC in.
 
-**4. The monitor**, on this co-status, created **disabled**. Its id goes into `deploy/status-backup.service`, so this comes before the merge. The key is the `co-status` tenant's, the disk sensor's own file. It reaches `curl` on stdin, never in argv:
+**4. The monitor**, on this co-status, created **disabled** (done 2026-12-26). Its id is in `deploy/status-backup.service`. The key is the `co-status` tenant's, the disk sensor's own file. It reaches `curl` on stdin, never in argv:
 
 ```bash
 api() { # <method> <path> [curl args]

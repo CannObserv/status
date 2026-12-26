@@ -1,0 +1,20 @@
+# The nightly database backup's schedule (#220). A deploy installs it and never
+# enables it: the first run is by hand (docs/RECOVERY.md). co-status-backup
+# expects a check-in every 24 h, with 2 h of grace: the jitter plus the
+# service's one-hour timeout.
+[Unit]
+Description=co-status: nightly database dump to GCS (production)
+
+[Timer]
+Unit=status-backup.service
+
+# After the disk GC (05:15 UTC and its jitter), and clear of the Wednesday
+# patch window (.skills/patching-hosts). Persistent=true: a night the VM was
+# down for runs once it is back.
+OnCalendar=*-*-* 07:17:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

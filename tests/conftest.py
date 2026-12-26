@@ -156,6 +156,18 @@ def suite_audit_sink(pytestconfig) -> SuiteAuditSink:
 
 
 @pytest.fixture(scope="session")
+def closed_port() -> Iterator[int]:
+    """A loopback port where a connection is refused at once.
+
+    Bound for the whole session and never listening: a port only released
+    could be handed to the next server a test starts.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        yield sock.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
 def anyio_backend():
     return "asyncio"
 

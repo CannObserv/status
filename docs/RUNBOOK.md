@@ -41,7 +41,8 @@ sudo tee /etc/status/notifier-api-dev.key >/dev/null <<< 'nk_...'   # developmen
 sudo install -m 400 -o root -g root /dev/null /etc/status/hc-ping.key
 sudo tee /etc/status/hc-ping.key >/dev/null <<< '<ping-key>'
 
-# Postgres
+# Postgres. Replacing a lost host: restore after these lines, before the
+# deploy root (docs/RECOVERY.md § On a replacement host).
 sudo -u postgres psql -c "CREATE USER status WITH PASSWORD '<generated>';"
 sudo -u postgres psql -c "CREATE DATABASE status OWNER status;"
 sudo -u postgres psql -c "CREATE DATABASE status_test OWNER status;"
@@ -71,6 +72,8 @@ sudo systemctl enable --now status status-dev
 sudo systemctl enable --now status-sweep.timer status-sweep-dev.timer
 # The drift check (#12), production only; docs/WATCHING.md's healthchecks.io setup first.
 sudo systemctl enable --now status-drift.timer
+
+# The nightly backup (#220) is turned on by docs/RECOVERY.md, never here.
 
 # Memory reservation. Values are notifier's (notifier#74, #85) as a starting
 # point; re-measure here and adjust (spec Phase 3).
@@ -126,6 +129,8 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 | What did it find? | `journalctl -u status-sweep -f` — `checked`, `alerted`, `owed`, `undeliverable`, `redelivered`, `resent`, `redelivered_notices`, `undelivered`, `undelivered_notices` every pass |
 | Force a pass | `sudo systemctl start status-sweep.service` |
 | Is live behind `main`? | `sudo systemctl start status-drift && journalctl -u status-drift -n 3 -o cat` (#12) |
+| Did last night's backup ship? | `sudo journalctl -u status-backup -n 5 -o cat`: `backup uploaded: gs://…` ([RECOVERY.md](RECOVERY.md)) |
+| The database is lost or damaged | [RECOVERY.md § A real recovery](RECOVERY.md#a-real-recovery). **Never start the sweep on a restored database before its last step** |
 | Which key was minted, revoked, or destroyed with its tenant | `journalctl -t status-keys` |
 
 **`owed` that does not drain** means notifier is not accepting alerts: check notifier's `/health` from here, and `journalctl -u status-sweep` for the reason. The alerts go out, under their original keys, on the first pass notifier accepts them.

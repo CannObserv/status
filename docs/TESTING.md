@@ -13,3 +13,7 @@ The commands: [AGENTS.md § Common Commands](../AGENTS.md#common-commands).
 ## How tests reach notifier
 
 Tests reach notifier through the real `notifier-client` intercepted by `respx` — the `notifier` and `alerter` fixtures in `tests/conftest.py`. respx mocks `httpx` only, and the SDK (≥0.4.0) and the service send through **httpx2**, so `tests/conftest.py` calls `httpx2.alias_httpx()` before any import and loads respx's plugin itself (`-p no:respx` in `addopts`). The alias is tests-only and hides a stray `import httpx`; `tests/ci/test_http_stack.py` keeps `httpx`/`httpcore` out of `src/`, `scripts/` and `alembic/`, and out of a fresh interpreter (#125). `unreachable` raises httpx2's `ConnectError` at its transport.
+
+## The backup and restore rehearsal
+
+`tests/core/test_backup_restore_rehearsal.py` (#220) dumps, ships and restores for real, against a throwaway PostgreSQL cluster of its own (`tests/core/pg_cluster.py`): the test role can't create databases or roles. It needs the server's binaries (`initdb`, `postgres`), not only the client's. Without them it skips on a workstation and **fails on CI**, where a skip would read as a tested restore. The bucket and notifier are fakes.

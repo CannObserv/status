@@ -37,6 +37,7 @@ Python ≥3.12, uv, pytest, ruff, PostgreSQL 16, Alembic.
 | `src/core/tls.py` | `trusted()`: certifi's roots alone. Every httpx2 call under `src/`/`scripts/` passes `verify=trusted()`, since httpx2 defaults to the OS store, which trusts roots certifi dropped (#58, #125); `tests/ci/test_trust_store.py` |
 | `src/core/drift.py` | Does live lag `origin/main` in code that runs? GitHub, unauthenticated; hourly `status-drift.timer` → `co-status-drift` (#12) |
 | `src/core/importer.py` | One monitor in from notifier's export, disabled |
+| `src/core/{backup,restore}.py` | Nightly dump to GCS; the restore, which moves deadlines (#220) |
 | `src/core/schema_state.py` | Database vs the code's Alembic head; `behind` fails a pass and `/ready`, never a start (#9) |
 | `src/core/build.py` | Build id = the release's `REVISION`, else `dev` |
 | `src/api/routes/monitors.py` | CRUD and the check-in: records every one; opens, reports, suppresses and clears faults (#28) |
@@ -65,7 +66,7 @@ Python ≥3.12, uv, pytest, ruff, PostgreSQL 16, Alembic.
 
 **Node.js is agent tooling only** (#76): Node 26 LTS from NodeSource, through `scripts/nodesource.sh` (pinned line, fingerprint-checked key). No unit runs it. [DEPLOYMENT.md § Node.js](docs/DEPLOYMENT.md#nodejs-agent-tooling-only).
 
-Setup, routine ops and the cutover: [docs/RUNBOOK.md](docs/RUNBOOK.md).
+**Database lost?** [docs/RECOVERY.md](docs/RECOVERY.md) (#220), before any deploy or sweep.
 
 ## Environment Variables
 

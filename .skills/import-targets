@@ -13,3 +13,5 @@ src.core.schema_state
 # sweep.sh and drift.sh: `python scripts/<x>.py`, imported as scripts.<x>
 scripts.sweep_monitors
 scripts.check_drift
+# status-backup.service: `python -m`, no launcher
+src.core.backup

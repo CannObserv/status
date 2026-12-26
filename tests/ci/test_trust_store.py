@@ -29,10 +29,14 @@ the trust changing, and a test reading only comments would then pass on nothing.
 
 import ast
 import ssl
+import sys
 from pathlib import Path
 
 import certifi
 import pytest
+import requests
+from google.auth.credentials import AnonymousCredentials
+from google.cloud import storage
 
 from src.core.tls import trusted
 
@@ -137,3 +141,23 @@ def test_httpx2_is_reached_through_its_module(area):
             if isinstance(node, ast.ImportFrom) and node.module == "httpx2":
                 names = {alias.name for alias in node.names} & HTTPX2_CALLS
                 assert not names, f"{path.relative_to(REPO_ROOT)} imports {names} from httpx2"
+
+
+def test_the_bucket_client_trusts_certifi_too():
+    """The backup's HTTPS is ``google-cloud-storage``'s own, over ``requests``
+    (#220): a verifying session, and ``requests`` reads certifi's bundle."""
+    session = storage.Client(project="test", credentials=AnonymousCredentials())._http
+    assert isinstance(session, requests.Session)
+    assert session.verify is True
+    assert requests.certs.where() == certifi.where()
+
+
+def test_the_backup_unit_overrides_no_bundle():
+    """``requests`` lets either variable replace certifi's bundle."""
+    unit = (REPO_ROOT / "deploy" / "status-backup.service").read_text()
+    lines = [line for line in unit.splitlines() if not line.lstrip().startswith("#")]
+    assert not [ln for ln in lines if "CA_BUNDLE" in ln]
+
+
+def test_the_module_says_so():
+    assert "google-cloud-storage" in sys.modules["src.core.tls"].__doc__

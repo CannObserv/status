@@ -8,7 +8,7 @@
     {
       "name": "design-specs",
       "path": "./docs/specs",
-      "description": "Designs of record: the MVP (decisions D1-D15, the check-in contract, notifier as the only delivery path), releases and deploy (R1-R13), alert faults (#28)."
+      "description": "Designs of record: the MVP (decisions D1-D15, the check-in contract, notifier as the only delivery path), releases and deploy (R1-R13), alert faults (#28), the nightly Postgres backup and its restore (#220)."
     },
     {
       "name": "monitors-reference",
@@ -24,6 +24,11 @@
       "name": "runbook",
       "path": "./docs/RUNBOOK.md",
       "description": "First-time setup, routine ops, reading undelivered alerts and notices, healthchecks.io watching, the cutover of a monitor from notifier."
+    },
+    {
+      "name": "recovery",
+      "path": "./docs/RECOVERY.md",
+      "description": "The nightly Postgres backup to GCS and the restore: setup, first run, the drill, a real recovery on this host or a new one, how the deadlines move so the first sweep pages nobody, what to do when it alerts."
     },
     {
       "name": "socraticode-doc",
@@ -48,7 +53,7 @@
     {
       "name": "deploy-units",
       "path": "./deploy",
-      "description": "What this VM runs: the API, sweep and drift units (live and dev), memory reservations and OOM policy, earlyoom, needrestart, the NodeSource apt files."
+      "description": "What this VM runs: the API, sweep and drift units (live and dev), the nightly backup's, memory reservations and OOM policy, earlyoom, needrestart, the NodeSource apt files."
     },
     {
       "name": "ci-workflow",

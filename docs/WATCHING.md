@@ -8,6 +8,8 @@ What watches co-status, what it checks, and how it is set up. What to do when on
 
 **This host's disk** (#68): the cohort's disk GC and headroom sensor (`maintaining-host-disk`; `/etc/cannobserv/disk-gc/`, timers `cannobserv-disk-*`), checking in with this co-status as `co-status` / `co-status-disk-headroom` at 80/75. A full root silences that path, so past it healthchecks.io's checks are the watcher. Provisioner owns the GC; never edit the installed copy.
 
+**The nightly backup** ([#220](https://github.com/CannObserv/status/issues/220)): `status-backup.service` checks in with this co-status as `co-status` / `co-status-backup`, with the disk sensor's key. A failed run is an `alert`; no run is silence. If co-status itself is down, healthchecks.io says so. [RECOVERY.md § When it alerts](RECOVERY.md#when-it-alerts).
+
 ## Who watches co-status
 
 **healthchecks.io, outside the cohort** ([#1](https://github.com/CannObserv/status/issues/1), [#13](https://github.com/CannObserv/status/issues/13), `src/core/heartbeat.py`). The spec (D10) shipped two unannounced failures: co-status stopping, and notifier being down. A third came with the API itself: a failed API was invisible until consumers went `missing`. Every production pass now pings three checks at `https://hc-ping.com/<ping-key>/<slug>`:

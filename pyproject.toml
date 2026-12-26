@@ -13,6 +13,8 @@ dependencies = [
     # alone would read the OS store (#58, #125).
     "certifi>=2026.10.23,<2027",
     "fastapi>=0.115.0,<0.169",
+    # The nightly backup's bucket, and the restore's (#220).
+    "google-cloud-storage>=3.18.2,<4",
     # notifier-client's HTTP library since 0.4.0, and ours, so its exceptions match (#125).
     "httpx2>=2.16.2,<3",
     "notifier-client>=0.5.0,<0.6",

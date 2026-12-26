@@ -11,6 +11,10 @@ Every httpx2 client or request under ``src/`` and ``scripts/`` passes
 does not apply: an explicit context overrides it, as it did under httpx.
 notifier is reached over plain ``http://`` on the tailnet, so the SDK's own
 client, which co-status cannot configure, opens no TLS at all.
+
+``google-cloud-storage`` (the backup and the restore, #220) makes its own HTTPS
+calls, through ``requests``, which reads the same certifi bundle unless
+``REQUESTS_CA_BUNDLE`` or ``CURL_CA_BUNDLE`` is set. Nothing here sets either.
 """
 
 import ssl

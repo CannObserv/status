@@ -1,0 +1,72 @@
+[Unit]
+Description=co-status: nightly database dump to GCS, create-only (production)
+Documentation=https://github.com/CannObserv/status/blob/main/docs/RECOVERY.md
+# After PostgreSQL, so a catch-up run at boot (Persistent=true) does not race
+# it. The check-in reaches co-status by its tailnet name.
+Wants=network-online.target
+After=network-online.target postgresql.service tailscaled.service
+
+# The nightly backup (#220, src/core/backup.py), started by
+# status-backup.timer. Ported from CannObserv/notifier's. Not bound to
+# status.service: a stopped API still has a database worth shipping. Production
+# only: nothing in status_dev needs recovering.
+
+[Service]
+Type=oneshot
+# A user that exists only while the job runs. PostgreSQL knows it as the role
+# of the same name, which can read and nothing else
+# (scripts/setup-backup-role.sql), by peer auth over the local socket: the job
+# holds no database credential at all.
+DynamicUser=yes
+User=status_backup
+# A release, never a checkout (#9).
+WorkingDirectory=/srv/status/live
+# The release's own python, not a launcher's `uv run`: uv wants a home and a
+# cache, and this user has neither. Resolved first, so a deploy mid-run cannot
+# move the code under it.
+ExecStart=/bin/sh -c 'exec "$$(pwd -P)/.venv/bin/$$0" "$$@"' python -m src.core.backup --database status
+SyslogIdentifier=%N
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+Environment=STATUS_BACKUP_BUCKET=co-gcs-status-backup
+# The co-status-backup monitor, tenant co-status, on this co-status. Not a secret.
+Environment=STATUS_BACKUP_MONITOR_ID=
+
+# Both keys as credentials (D13): systemd reads each root-only file and gives
+# the run a private copy, gone when it exits. No fallback for the GCS key:
+# without it the start fails (243/CREDENTIALS). The check-in key is the
+# co-status tenant's, the disk sensor's own file (#68), and a missing one costs
+# the check-in, never the backup.
+LoadCredential=gcs:/etc/status/co-status-backup.json
+LoadCredential=status-checkin-key:/etc/cannobserv/disk-gc/checkin.key
+SetCredential=status-checkin-key:\n
+# The SDK takes a path: the private copy's. The job refuses any other.
+Environment=GOOGLE_APPLICATION_CREDENTIALS=%d/gcs
+
+# No EnvironmentFile= and no STATUS_ALLOW_PROD_DB: pg_dump connects by name, as
+# a role that can only read, and never meets src/core/db_safety.py. No
+# REQUESTS_CA_BUNDLE either: it would replace certifi's roots (src/core/tls.py).
+
+# The dump is written to the private /tmp. No capability, and everything else
+# read-only or hidden.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# The PostgreSQL socket, and IP for GCS and co-status.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+# No swap here: a run that grows is what must die, not the API. notifier's
+# peaks at 64 MiB for a database this size. A run killed by it sends no alert;
+# the monitor's silence is.
+MemoryMax=256M
+
+# Generous for 9 MB, and short enough that a wedged run is a failed unit. The
+# job's own deadline (3300 s) fires first, so it still sends its alert. No
+# Restart=: the next night is the retry.
+TimeoutStartSec=3600

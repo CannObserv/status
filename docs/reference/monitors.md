@@ -82,6 +82,7 @@ The built-in wording is a fixed template with the facts passed as `variables`, s
 
 - **It reports when it opens**: an `alert` with no fault open, or with a `metadata.fault` other than the open fault's.
 - **Then once per `renotify_seconds`**, on the check-in nearest it: due from `renotify − interval / 2` after the last report. Check-ins arrive with jitter: a nightly backup's timer can run 10 minutes early, and its second failed night, 23h50m later, must still report. With `renotify_seconds` null, a fault reports once.
+- **At `renotify_seconds` of half the interval or less, every `alert` reports** ([#225](https://github.com/CannObserv/status/issues/225)), a retry by hand with the same `metadata.fault` included: that due time is then never after the last report. And a reminder goes out only on a check-in, so a weekly job that re-alerts daily hears nothing between two failed runs. The daily repeat is for `missing` alone.
 - **A report nobody heard is resent** by the next `alert`: `not_accepted` or `failed`. `partial` reached someone. Late, never lost, as for the missing alert.
 - **Every other `alert` is suppressed**: recorded, with an `alert` event whose `dispatch_status` is null, and no notifier call at all.
 - **The next `ok` ends it** with *has cleared*: how long it lasted, since when, and its last `alert`. Keyed `{monitor_id}:cleared:{fault_since}`.

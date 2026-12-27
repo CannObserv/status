@@ -12,8 +12,11 @@ bulk-factor 3.5
 
 window Wed 17:00-23:00
 
-# A sweep or drift check mid-run: wait for it to end.
-inflight systemctl list-units 'status-sweep*.service' status-drift.service --state=activating,active,deactivating --no-legend | wc -l
+# The nightly backup: 07:17, 10 min of jitter, 1 min AccuracySec, 1 h timeout (#220).
+quiet 07:10-08:30
+
+# A sweep, drift check or backup mid-run: wait for it to end.
+inflight systemctl list-units 'status-sweep*.service' status-drift.service status-backup.service --state=activating,active,deactivating --no-legend | wc -l
 
 service status.service
 service status-dev.service
@@ -21,7 +24,14 @@ service status-dev.service
 health curl -sf --max-time 5 http://status:9000/ready
 health curl -sf --max-time 5 http://status:9001/health
 
-datastore postgres postgresql@16-main status status_dev
+# Production alone is captured (the owner, 2026-12-23). The recovery point starts the
+# nightly backup and needs that run to succeed, instead of a dump copied off by hand.
+# object= takes the dump's name from its log line, without the bucket's (docs/RECOVERY.md).
+datastore postgres postgresql@16-main status
+backup status-backup.service postgresql@16-main object=backup[[:space:]]uploaded:[[:space:]]gs://[^/]+/([^[:space:]]+\.dump)
+# The restarter scan can't follow the release's own interpreter.
+exception not-restarter:status-backup.service 2027-06-30 pg_dump, pg_restore, a GCS upload and a check-in (src/core/backup.py): starts nothing
+exception database:status_dev 2027-06-30 the dev API's database: migrated by each deploy, nothing in it to recover
 exception database:status_test 2027-04-21 the test suite's database: rebuilt by every run, nothing to recover
 
 origin Tailscale pin 1.104.7

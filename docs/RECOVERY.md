@@ -2,6 +2,8 @@
 
 `status-backup.timer` runs `python -m src.core.backup` from the live release at 07:17 UTC, with up to 10 minutes of jitter ([#220](https://github.com/CannObserv/status/issues/220), [spec](specs/2026-12-26-postgres-backup-design.md)). It dumps `status`, checks the archive, creates `gs://co-gcs-status-backup/<hostname>/<UTC timestamp>.dump`, and checks in to this co-status as `co-status-backup`. The code: `src/core/backup.py`, `src/core/restore.py`.
 
+**A patch run's recovery point is this backup** (`.skills/patching-hosts`): `recovery-point.sh` starts `status-backup.service`, and the run stops unless it succeeds. The knob's `quiet` range covers the timer's jitter plus the unit's timeout, so change them together (`tests/ci/test_patching_hosts_knob.py`).
+
 **Database lost or damaged? Go to [§ A real recovery](#a-real-recovery).** Never start the sweep on a restored database before its last step.
 
 **Not backed up:** `status_dev` and `status_test`, the Postgres roles, and everything in `/etc/status/`.

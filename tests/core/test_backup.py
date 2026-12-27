@@ -10,6 +10,7 @@ loopback, since a stray ``ok`` would reset the real monitor's clock.
 """
 
 import logging
+import re
 import signal
 import subprocess
 import time
@@ -33,8 +34,7 @@ DUMP_BYTES = b"PGDMP\x01\x0f\x00" + b"x" * 64
 MONITOR_ID = "01M4KMDDN3XWJR0GCECTAYMVT0"
 CHECKIN_PATH = f"/api/v1/monitors/{MONITOR_ID}/checkin"
 
-#: The knob's ``object=`` value, as #220 gives it.
-OBJECT_PATTERN = "backup[[:space:]]uploaded:[[:space:]]gs://[^/]+/([^[:space:]]+\\.dump)"
+KNOB = Path(__file__).resolve().parents[2] / ".skills" / "patching-hosts"
 
 #: ``pg_restore --list`` on a real custom-format dump of status, header
 #: verbatim (the entries trimmed to the ones the check reads).
@@ -358,12 +358,14 @@ class TestUpload:
     ) -> None:
         """``.skills/patching-hosts``' ``object=`` pattern matches the journal's
         JSON line, and its one group is the name without the bucket's. The
-        siblings' ``Backup uploaded gs://`` does not match it."""
+        siblings' ``Backup uploaded gs://`` does not match it. Read from the
+        knob as text: its own reader is in the submodule, which CI lacks."""
+        (pattern,) = re.findall(r"^backup .* object=(\S+)$", KNOB.read_text(), flags=re.MULTILINE)
         configure_logging()
         _run(client, tmp_path)
         script = '[[ $1 =~ $2 ]] && printf "%s" "${BASH_REMATCH[1]}"'
         found = subprocess.run(
-            ["bash", "-c", script, "_", capsys.readouterr().out, OBJECT_PATTERN],
+            ["bash", "-c", script, "_", capsys.readouterr().out, pattern],
             capture_output=True,
             text=True,
             check=True,

@@ -155,5 +155,7 @@ class TestTheSuiteNeverWritesToTheJournal:
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             done = _pytest("--no-such-option", "tests", TMPDIR=tmp)
             assert done.returncode == pytest.ExitCode.USAGE_ERROR, done.stdout + done.stderr
+            # A conftest that fails to import exits the same way, with no sink to leave.
+            assert "unrecognized arguments: --no-such-option" in done.stderr
 
             assert os.listdir(tmp) == []

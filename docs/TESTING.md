@@ -18,7 +18,7 @@ Tests reach notifier through the real `notifier-client` intercepted by `respx` â
 
 The suite's key mints go to a socket of its own, never to `journalctl -t status-keys` (notifier#84). `tests/conftest.py` opens it at import, since for a path such as `tests/api` pytest imports that directory's conftest, and the app with it, before any hook (#236). `tests/test_conftest_env.py` checks it.
 
-**Test records from before the fix stay in this host's journal** (445, 2026-12-08 to 12-28); a journal can't be edited. They look like production mints (`environment: production`, `csk_`), but journald names the sender: `_COMM=pytest` is a test, `python` a real `scripts/` run. Real ones only:
+**Test records from before #236 stay in this host's journal** until it rotates them out; a journal can't be edited. They look like production mints (`environment: production`, `csk_`), but journald names the sender: `_COMM=pytest` is a test, `python` a real `scripts/` run. Real ones only:
 
 ```bash
 journalctl -t status-keys -o json | jq -r 'select(._COMM != "pytest") | .MESSAGE'

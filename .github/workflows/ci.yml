@@ -82,6 +82,13 @@ jobs:
           --env POSTGRES_USER=status --env POSTGRES_PASSWORD=status
           --env POSTGRES_DB=status_test
           --health-cmd "pg_isready -h 127.0.0.1 -U status -d status_test"
+      # Off by default in Postgres 16, and then the log printed below says
+      # nothing about the lock a stuck test waited on (#239). On, it names the
+      # waiting process, its statement and the lock's holder after 1 s.
+      - name: log lock waits
+        run: >-
+          docker exec postgres psql -U status -d postgres -v ON_ERROR_STOP=1
+          -c "ALTER SYSTEM SET log_lock_waits = on" -c "SELECT pg_reload_conf()"
       # Did the local gate pass on exactly this PR's head? (#133,
       # gregoryfoster/skills#688) With .skills/attest-local-gate on,
       # shipping-work's push.sh posts `gate/local` = success once pre-ship.sh
@@ -136,9 +143,11 @@ jobs:
               && (github.event.pull_request.user.type == 'Bot'
                   || github.event.pull_request.head.repo.full_name != github.repository))
         run: uv run pytest
-      # The server's side of a failure, which `services:` printed itself.
+      # The server's side of a failure, a timeout or a cancelled run, which
+      # `services:` printed itself. Not `failure()`: a job that reaches
+      # timeout-minutes is cancelled, and failure() is false there (#239).
       - name: Postgres's log
-        if: ${{ failure() && steps.postgres.outcome == 'success' }}
+        if: ${{ !success() && steps.postgres.outcome == 'success' }}
         run: docker logs postgres
 
   migrations:
@@ -172,11 +181,16 @@ jobs:
           --env POSTGRES_USER=status --env POSTGRES_PASSWORD=status
           --env POSTGRES_DB=status_migrations_test
           --health-cmd "pg_isready -h 127.0.0.1 -U status -d status_migrations_test"
+      # As in `test` (#239).
+      - name: log lock waits
+        run: >-
+          docker exec postgres psql -U status -d postgres -v ON_ERROR_STOP=1
+          -c "ALTER SYSTEM SET log_lock_waits = on" -c "SELECT pg_reload_conf()"
       - name: Migrate an empty database from scratch
         run: uv run alembic upgrade head
       - name: Fail on model/migration drift
         run: uv run alembic check
-      # The server's side of a failure, which `services:` printed itself.
+      # As in `test`: any end but success (#239).
       - name: Postgres's log
-        if: ${{ failure() && steps.postgres.outcome == 'success' }}
+        if: ${{ !success() && steps.postgres.outcome == 'success' }}
         run: docker logs postgres

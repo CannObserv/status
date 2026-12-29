@@ -338,13 +338,33 @@ def test_the_database_starts_before_anything_uses_it(ci, job_name):
 
 
 @pytest.mark.parametrize("job_name", DATABASE_JOBS)
-def test_a_failed_job_prints_postgres_log(ci, job_name):
+def test_database_jobs_log_lock_waits(ci, job_name):
+    """Off by default in Postgres 16, and then the log printed after a timeout
+    says nothing about the lock a stuck test waited on (#239). Right after the
+    start, so before anything can wait. Without ON_ERROR_STOP, psql goes on
+    past a failed `-c` and exits 0."""
+    job = ci["jobs"][job_name]
+    step = only_step(job, name="log lock waits")
+    assert steps(job).index(step) == steps(job).index(postgres(job)) + 1
+    assert shlex.split(step["run"]) == [
+        *("docker", "exec", *service_options(job, "--name")),
+        *("psql", "-U", service_env(job)["POSTGRES_USER"], "-d", "postgres"),
+        *("-v", "ON_ERROR_STOP=1"),
+        *("-c", "ALTER SYSTEM SET log_lock_waits = on"),
+        *("-c", "SELECT pg_reload_conf()"),
+    ]
+
+
+@pytest.mark.parametrize("job_name", DATABASE_JOBS)
+def test_a_job_that_does_not_pass_prints_postgres_log(ci, job_name):
     """`services:` printed it when the job ended; a step's container doesn't.
-    Last, so that any step's failure reaches it."""
+    Last, so that any step's failure reaches it. `!success()`, not `failure()`:
+    GitHub cancels a job that reaches `timeout-minutes`, and `failure()` is
+    false in a cancelled job (#239)."""
     job = ci["jobs"][job_name]
     step = only_step(job, name="Postgres's log")
     assert step == steps(job)[-1]
-    assert step["if"] == "${{ failure() && steps.postgres.outcome == 'success' }}"
+    assert step["if"] == "${{ !success() && steps.postgres.outcome == 'success' }}"
     assert shlex.split(step["run"]) == ["docker", "logs", *service_options(job, "--name")]
 
 
@@ -639,7 +659,7 @@ def test_the_suite_skips_only_when_attested_on_a_humans_pr(ci):
 def test_nothing_else_can_skip(ci):
     """Step-level: a skipped step leaves `test` success. lint and migrations
     never skip (the local gate runs no alembic), and no job carries an `if:`.
-    Postgres's log runs only on a failure, so it skips no check."""
+    Postgres's log runs only when the job doesn't pass, so it skips no check."""
     allowed = {
         "lint": set(),
         "test": {"attest", "Run tests", "Postgres's log"},

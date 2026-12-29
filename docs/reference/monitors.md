@@ -98,6 +98,7 @@ co-status delivers nothing itself (spec D5). Every alert is a `POST /api/v1/disp
 - **A 202 is not a delivery** (notifier#70). `status` is logged when it is `failed` or `partial`. The sweep keeps it as `last_alert_status`, and the check-in on its event as `dispatch_status`, or `not_accepted` when notifier took nothing (see below).
 - **Missing, recovery and cleared notices carry deterministic idempotency keys**, so a pass that dies between sending and committing does not send twice. Reports carry none: a resend after `failed` must be a new dispatch.
 - **A check-in is always recorded and answered**, whatever notifier does, inside an 8-second budget below the consumers' 10-second timeout.
+- **A Postgres restart can still cost one** ([#242](https://github.com/CannObserv/status/issues/242)). The API tests each pooled connection before using it, so the first check-in once Postgres is back is recorded. One that arrives while Postgres is down, or loses its connection partway, gets a 500: send it again.
 
 ## The sweep
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import secrets
 from collections.abc import AsyncGenerator
 from typing import Annotated
 from unittest.mock import AsyncMock, MagicMock
@@ -9,14 +10,17 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import Depends, FastAPI
 from httpx2 import ASGITransport, AsyncClient
-from sqlalchemy import text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from ulid import ULID
 
 from src.api import deps
-from src.api.deps import get_db_session, require_api_key
+from src.api.deps import get_alerter, get_db_session, require_api_key
+from src.api.main import app
 from src.core import database
-from src.core.api_keys import mint, revoke
+from src.core.api_keys import hash_key, mint, revoke
+from src.core.models import ApiKey, Tenant
+from src.core.models.monitor import Monitor
 from tests.api.conftest import PROBE_PATH
 
 BLOCK_PATH = "/block"
@@ -181,3 +185,62 @@ async def test_a_request_whose_client_disconnected_releases_its_session(real_eng
     await asyncio.wait_for(app, timeout=5)
 
     assert real_engine.pool.checkedout() == baseline
+
+
+@pytest.fixture
+async def committed_monitor(test_engine) -> AsyncGenerator[tuple[str, str]]:
+    """A monitor the app's own engine can see, committed; ``(id, raw key)``.
+
+    The savepointed fixtures are invisible to any other connection. Written
+    without ``mint``: no audit record for a key that was never issued.
+    """
+    raw = "csk_" + secrets.token_urlsafe(16)
+    async with AsyncSession(test_engine, expire_on_commit=False) as session:
+        owner = Tenant(name=f"test-{secrets.token_hex(4)}")
+        session.add(owner)
+        await session.flush()
+        monitor = Monitor(tenant_id=owner.id, name="m", interval_seconds=600, channel_ids=[])
+        key = ApiKey(
+            tenant_id=owner.id,
+            label="test",
+            key_prefix=raw[:8],
+            key_hash=hash_key(raw),
+        )
+        session.add_all([monitor, key])
+        await session.commit()
+        yield str(monitor.id), raw
+        await session.execute(delete(Tenant).where(Tenant.id == owner.id))  # cascades
+        await session.commit()
+
+
+async def test_a_checkin_after_postgres_dropped_the_pool_is_recorded(
+    real_engine, test_engine, committed_monitor, monkeypatch
+):
+    """A Postgres restart leaves dead connections in the API's pool (#242). The
+    next check-in must not be the request that finds out: it was a 500, and
+    the check-in was lost.
+    """
+    monitor_id, raw = committed_monitor
+    monkeypatch.setitem(app.dependency_overrides, get_alerter, lambda: None)
+    async with real_engine.connect() as conn:
+        pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+    assert real_engine.pool.checkedin() == 1  # the one about to die
+
+    async with test_engine.connect() as other:
+        ended = await other.execute(text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid})
+        assert ended.scalar_one() is True
+
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as c:
+        response = await c.post(
+            f"/api/v1/monitors/{monitor_id}/checkin",
+            headers={"X-API-Key": raw},
+            json={"status": "ok"},
+        )
+
+    assert response.status_code == 202, response.text
+    async with test_engine.connect() as other:
+        recorded = await other.execute(
+            select(Monitor.last_checkin_at).where(Monitor.id == monitor_id)
+        )
+        assert recorded.scalar_one() is not None

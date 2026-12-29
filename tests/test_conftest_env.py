@@ -12,6 +12,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -145,10 +146,14 @@ class TestTheSuiteNeverWritesToTheJournal:
         )
         assert report["opened"] == report["wanted"]
 
-    def test_a_usage_error_leaves_no_sink_behind(self, tmp_path):
+    def test_a_usage_error_leaves_no_sink_behind(self):
         """pytest imports the conftest, then exits without `pytest_configure`
-        or `pytest_unconfigure`, so neither hook can be what closes the sink."""
-        done = _pytest("--no-such-option", "tests", TMPDIR=str(tmp_path))
-        assert done.returncode == pytest.ExitCode.USAGE_ERROR, done.stdout + done.stderr
+        or `pytest_unconfigure`, so neither hook can be what closes the sink.
 
-        assert list(tmp_path.iterdir()) == []
+        Not `tmp_path`: under a deep `--basetemp` the sink's socket would pass
+        the ~107 characters an `AF_UNIX` path may have, and fail to bind."""
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            done = _pytest("--no-such-option", "tests", TMPDIR=tmp)
+            assert done.returncode == pytest.ExitCode.USAGE_ERROR, done.stdout + done.stderr
+
+            assert os.listdir(tmp) == []

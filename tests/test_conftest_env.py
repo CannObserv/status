@@ -14,8 +14,47 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from src.core import db_safety
 from src.core.logging import AUDIT_SOCKET_ENV, get_audit_logger
+
+REPO = Path(__file__).resolve().parents[1]
+
+#: Runs pytest on its arguments, collecting only, then says where the audit
+#: channel was opened and where the harness pointed it. Collecting mints
+#: nothing, so a regression fails here without writing to the journal.
+COLLECT_AND_REPORT = """
+import logging.handlers, os, sys
+import pytest
+from src.core.logging import AUDIT_SOCKET_ENV, get_audit_logger
+
+class Report:
+    def pytest_collection_finish(self):
+        opened = [
+            h.address
+            for h in get_audit_logger().handlers
+            if isinstance(h, logging.handlers.SysLogHandler)
+        ]
+        print("\\nopened", opened)
+        print("wanted", [os.environ[AUDIT_SOCKET_ENV]])
+
+sys.exit(pytest.main(["--no-cov", "--collect-only", "-q", *sys.argv[1:]], plugins=[Report()]))
+"""
+
+
+def _pytest(*argv: str, cwd: Path = REPO, **env: str) -> subprocess.CompletedProcess:
+    """Run pytest as a shell would: without the sink this suite already set,
+    which the inner run would otherwise inherit, hiding the leak (#236)."""
+    outer = {k: v for k, v in os.environ.items() if k != AUDIT_SOCKET_ENV}
+    return subprocess.run(
+        [sys.executable, "-c", COLLECT_AND_REPORT, *argv],
+        cwd=cwd,
+        env={**outer, "PYTHONPATH": str(REPO), **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
 
 
 def test_conftest_pins_database_url_to_the_test_database():
@@ -65,7 +104,7 @@ class TestTheSuiteNeverWritesToTheJournal:
                 "get_audit_logger().info('api key minted', extra={'key_id': sys.argv[1]})\n",
                 marker,
             ],
-            cwd=Path(__file__).resolve().parents[1],
+            cwd=REPO,
             capture_output=True,
             text=True,
             timeout=60,
@@ -82,3 +121,34 @@ class TestTheSuiteNeverWritesToTheJournal:
             sender.connect(suite_audit_sink.path)
             for n in range(1000):
                 sender.send(f'<14>status-keys: {{"n": {n}}}'.encode())
+
+    @pytest.mark.parametrize(
+        ("argv", "cwd"),
+        [
+            (["tests/api/test_health.py"], REPO),
+            (["tests/test_conftest_env.py", "tests/api/test_health.py"], REPO),
+            ([], REPO / "tests" / "api"),
+        ],
+        ids=["a file", "a file after another", "no argument, from inside"],
+    )
+    def test_pointing_pytest_at_the_api_tests_opens_the_sink(self, argv, cwd):
+        """#236. pytest imports the conftests on the way to a path argument
+        before any `pytest_configure` runs, and `tests/api/conftest.py`
+        imports the app, which opens the channel for good."""
+        done = _pytest(*argv, cwd=cwd)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+        report = dict(
+            line.split(" ", 1)
+            for line in done.stdout.splitlines()
+            if line.startswith(("opened ", "wanted "))
+        )
+        assert report["opened"] == report["wanted"]
+
+    def test_a_usage_error_leaves_no_sink_behind(self, tmp_path):
+        """pytest imports the conftest, then exits without `pytest_configure`
+        or `pytest_unconfigure`, so neither hook can be what closes the sink."""
+        done = _pytest("--no-such-option", "tests", TMPDIR=str(tmp_path))
+        assert done.returncode == pytest.ExitCode.USAGE_ERROR, done.stdout + done.stderr
+
+        assert list(tmp_path.iterdir()) == []

@@ -131,7 +131,7 @@ Reboot once and confirm the node returns with the same identity, tag and bind.
 | Is live behind `main`? | `sudo systemctl start status-drift && journalctl -u status-drift -n 3 -o cat` (#12) |
 | Did last night's backup ship? | `sudo journalctl -u status-backup -n 5 -o cat`: `backup uploaded: gs://…` ([RECOVERY.md](RECOVERY.md)) |
 | The database is lost or damaged | [RECOVERY.md § A real recovery](RECOVERY.md#a-real-recovery). **Never start the sweep on a restored database before its last step** |
-| Which key was minted, revoked, or destroyed with its tenant | `journalctl -t status-keys` |
+| Which key was minted, revoked, or destroyed with its tenant | `journalctl -t status-keys`; records with `_COMM=pytest` are tests, up to 2026-12-28 ([TESTING.md](TESTING.md#the-audit-journal)) |
 
 **`owed` that does not drain** means notifier is not accepting alerts: check notifier's `/health` from here, and `journalctl -u status-sweep` for the reason. The alerts go out, under their original keys, on the first pass notifier accepts them.
 

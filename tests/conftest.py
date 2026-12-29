@@ -1,5 +1,6 @@
 """Shared test fixtures — database session, tenants and keys, audit sinks, script runner."""
 
+import atexit
 import hashlib
 import json
 import os
@@ -75,11 +76,12 @@ class SuiteAuditSink:
 
     `src.api.main` opens the audit channel at import, for the life of the
     process, and nothing in a test chooses when that import happens — test
-    modules do it at collection. Left alone it binds ``/dev/log``, and every
-    in-process mint after it lands in ``journalctl -t status-keys`` looking
-    exactly like a production one. Pointing ``STATUS_AUDIT_SOCKET`` here
-    before collection covers that import, and every subprocess that inherits
-    the suite's environment.
+    modules do it at collection, and ``tests/api/conftest.py`` before any
+    hook here runs. Left alone it binds ``/dev/log``, and every in-process
+    mint after it lands in ``journalctl -t status-keys`` looking exactly like
+    a production one. Pointing ``STATUS_AUDIT_SOCKET`` here when this file is
+    imported covers that import, and every subprocess that inherits the
+    suite's environment.
 
     Drained on a thread, not merely bound: an unread ``AF_UNIX`` datagram
     socket fills, and ``SysLogHandler`` then blocks in ``send`` — a hung suite
@@ -132,27 +134,19 @@ class SuiteAuditSink:
         shutil.rmtree(self._dir, ignore_errors=True)
 
 
-_SUITE_AUDIT_SINK = pytest.StashKey[SuiteAuditSink]()
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    """Point the audit channel at the suite sink before any module is collected."""
-    sink = SuiteAuditSink()
-    config.stash[_SUITE_AUDIT_SINK] = sink
-    os.environ[AUDIT_SOCKET_ENV] = sink.path
-
-
-def pytest_unconfigure(config: pytest.Config) -> None:
-    """Close the suite sink once the session is over."""
-    sink = config.stash.get(_SUITE_AUDIT_SINK, None)
-    if sink is not None:
-        sink.close()
+# At import, not in `pytest_configure` (#236): for a path argument pytest imports
+# every conftest on the way to it before that hook runs, and tests/api/conftest.py
+# imports the app. This file is its parent, so it is imported first. Closed by
+# `atexit`, not `pytest_unconfigure`, which a usage error never reaches.
+_SUITE_AUDIT_SINK = SuiteAuditSink()
+atexit.register(_SUITE_AUDIT_SINK.close)
+os.environ[AUDIT_SOCKET_ENV] = _SUITE_AUDIT_SINK.path
 
 
 @pytest.fixture(scope="session")
-def suite_audit_sink(pytestconfig) -> SuiteAuditSink:
+def suite_audit_sink() -> SuiteAuditSink:
     """The sink every audit record not bound for an `audit_socket` reaches."""
-    return pytestconfig.stash[_SUITE_AUDIT_SINK]
+    return _SUITE_AUDIT_SINK
 
 
 @pytest.fixture(scope="session")

@@ -1,7 +1,6 @@
 """Unit tests for FastAPI dependencies."""
 
 import asyncio
-import hashlib
 import os
 import secrets
 from collections.abc import AsyncGenerator
@@ -19,7 +18,7 @@ from src.api import deps
 from src.api.deps import get_alerter, get_db_session, require_api_key
 from src.api.main import app
 from src.core import database
-from src.core.api_keys import mint, revoke
+from src.core.api_keys import hash_key, mint, revoke
 from src.core.models import ApiKey, Tenant
 from src.core.models.monitor import Monitor
 from tests.api.conftest import PROBE_PATH
@@ -205,7 +204,7 @@ async def committed_monitor(test_engine) -> AsyncGenerator[tuple[str, str]]:
             tenant_id=owner.id,
             label="test",
             key_prefix=raw[:8],
-            key_hash=hashlib.sha256(raw.encode()).hexdigest(),
+            key_hash=hash_key(raw),
         )
         session.add_all([monitor, key])
         await session.commit()

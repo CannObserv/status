@@ -189,7 +189,7 @@ async def test_a_request_whose_client_disconnected_releases_its_session(real_eng
 
 
 @pytest.fixture
-async def committed_monitor(real_engine, test_engine) -> AsyncGenerator[tuple[str, str]]:
+async def committed_monitor(test_engine) -> AsyncGenerator[tuple[str, str]]:
     """A monitor the app's own engine can see, committed; ``(id, raw key)``.
 
     The savepointed fixtures are invisible to any other connection. Written

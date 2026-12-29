@@ -43,7 +43,9 @@ def get_engine() -> AsyncEngine:
     global _engine
     if _engine is None:
         url = get_database_url()
-        _engine = create_async_engine(url, echo=False)
+        # A Postgres restart leaves the pool holding dead connections. Without
+        # the ping, the next request gets one and fails: a lost check-in (#242).
+        _engine = create_async_engine(url, echo=False, pool_pre_ping=True)
         logger.info("database engine created", extra={"url": url.split("@")[-1]})
     return _engine
 

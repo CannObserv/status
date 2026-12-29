@@ -68,10 +68,11 @@ def test_pinned_database_url_passes_the_production_guard():
 
 class TestTheSuiteNeverWritesToTheJournal:
     """notifier#84. `journalctl -t status-keys` is the answer to which production key
-    was minted, revoked, or destroyed, and a test mint is indistinguishable
-    from a real one there: `environment: production`, an `csk_` prefix, a
-    tenant_id that only a database lookup reveals as fake. 170 had landed
-    before anyone noticed.
+    was minted, revoked, or destroyed, and a test mint's text is
+    indistinguishable from a real one's there: `environment: production`, an
+    `csk_` prefix, a tenant_id that only a database lookup reveals as fake.
+    Only journald's own `_COMM` tells them apart (docs/TESTING.md). 170 had
+    landed before anyone noticed.
 
     The leak was `src.api.main`, which opens the audit channel at import — on
     `/dev/log`, for the life of the pytest process — so every in-process mint

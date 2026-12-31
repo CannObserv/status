@@ -32,8 +32,9 @@
 #      stays (R7).
 #
 # After a live deploy, the host configs under deploy/ (sysctl, earlyoom, the
-# slice drop-ins, needrestart, the NodeSource apt files) are compared with their installed copies; a
-# difference is a warning, never installed (#18).
+# slice drop-ins, needrestart, the NodeSource and Tailscale apt files) are
+# compared with their installed copies; a difference is a warning, never
+# installed (#18).
 #
 # Runs as exedev, the units' user, and builds as exedev. Root owns the deploy
 # root, releases/ and every finished release, so the links too (#14): sudo for
@@ -73,6 +74,7 @@ HOST_CONFIGS=(
   "postgresql@16-main.service.d/10-memory.conf=systemd/system/postgresql@16-main.service.d/10-memory.conf"
   "apt/nodesource.sources=apt/sources.list.d/nodesource.sources"
   "apt/nodesource.pref=apt/preferences.d/nodesource.pref"
+  "apt/tailscale.pref=apt/preferences.d/tailscale.pref"
 )
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

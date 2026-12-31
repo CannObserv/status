@@ -115,12 +115,12 @@ check_nodesource() {
     [[ "$version" == "v$want".* ]] || drift "node is $version, not $want.x"
   fi
 
-  # Informational, never drift: nothing on this host updates Node on its own (apt's timers
-  # and unattended-upgrades are masked), so this is where the owner sees a pending release.
-  # As fresh as the lists.
+  # Informational, never drift: apt's timers and unattended-upgrades are masked, so a
+  # pending release waits for the next patch run, whose knob follows NodeSource (#250). As
+  # fresh as the lists.
   installed="$(dpkg-query -W -f='${Version}' nodejs 2>/dev/null || true)"
   if [ -n "$installed" ] && [ -n "$cand" ] && dpkg --compare-versions "$installed" lt "$cand"; then
-    echo "pending: nodejs $installed -> $cand (sudo bash $0 install)"
+    echo "pending: nodejs $installed -> $cand (the next patch run takes it)"
   fi
 
   [ "$rc" -eq 0 ] && echo "nodesource: ok (node $version, candidate $cand)"

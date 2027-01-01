@@ -1,4 +1,5 @@
-"""Tests for ``.skills/patching-hosts``: ``bulk-factor`` (#115), the backup (#220).
+"""Tests for ``.skills/patching-hosts``: ``bulk-factor`` (#115), the backup (#220),
+the third-party origins (#250).
 
 ``apply.sh`` budgets the bulk at ``bulk_factor`` times its dry run, 3 when the
 knob has no line. This host's bulks ran 2.9x and 3.1x, so the knob sets 3.5.
@@ -24,6 +25,7 @@ import pytest
 
 from tests.ci.test_dependencies import REPO_ROOT
 from tests.deploy.test_backup_units import SERVICE, TIMER, seconds, values
+from tests.deploy.test_nodesource import APT, stanzas
 
 KNOB = REPO_ROOT / ".skills" / "patching-hosts"
 READ_KNOB = REPO_ROOT / "skills" / "patching-hosts" / "scripts" / "read-knob.sh"
@@ -133,6 +135,37 @@ def test_inflight_counts_every_timers_service():
 def test_the_backup_is_declared_no_restarter():
     """The probe can't follow the release's own interpreter, so it has to be told."""
     assert SERVICE.name in excepted("not-restarter")
+
+
+def test_tailscale_and_nodesource_are_followed():
+    """By site: NodeSource's ``o=`` field is aptly's generic ``. nodistro``."""
+    assert {words[0]: words[1:] for _, words in lines_of("origin")} == {
+        "pkgs.tailscale.com": ["follow"],
+        "deb.nodesource.com": ["follow"],
+    }
+
+
+def test_tailscale_is_a_held_step_and_node_is_not():
+    """``follow`` alone would restart tailscaled, this host's only DNS, in the bulk.
+    Node goes in the bulk (the owner, 2026-12-31): no unit runs it."""
+    held = {words[-1]: words[:-1] for _, words in lines_of("hold")}
+    assert held["tailscale"] == ["tailscale"]
+    assert not [g for globs in held.values() for g in globs if fnmatchcase("nodejs", g)]
+
+
+def test_each_followed_site_is_scoped_by_a_preferences_file():
+    """A followed site with no pins puts everything it serves in the bulk."""
+    entries = [entry for pref in sorted(APT.glob("*.pref")) for entry in stanzas(pref)]
+    for _, (site, policy, *_) in lines_of("origin"):
+        if policy != "follow":
+            continue
+        pins = {
+            entry["Package"]: int(entry["Pin-Priority"])
+            for entry in entries
+            if entry["Pin"] == f"origin {site}"
+        }
+        assert pins.pop("*", 500) < 500, site
+        assert pins and all(priority > 500 for priority in pins.values()), site
 
 
 @pytest.mark.skipif(not READ_KNOB.is_file(), reason="skills-vendor not checked out (CI)")

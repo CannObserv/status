@@ -1,0 +1,12 @@
+Explanation: Installed by hand as /etc/apt/preferences.d/tailscale.pref (#250; docs/RUNBOOK.md,
+Explanation: First-time setup). The patching knob follows this site; these pins limit what it takes.
+Explanation: Tailscale's own two packages come from it. 600: above 500, below 1000.
+Package: tailscale tailscale-archive-keyring
+Pin: origin pkgs.tailscale.com
+Pin-Priority: 600
+
+Explanation: Everything else it serves stays below Ubuntu's 500, so a patch run takes
+Explanation: Tailscale from there and nothing else. The entry above wins.
+Package: *
+Pin: origin pkgs.tailscale.com
+Pin-Priority: 100

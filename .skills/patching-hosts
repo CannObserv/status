@@ -34,7 +34,11 @@ exception not-restarter:status-backup.service 2027-06-30 pg_dump, pg_restore, a 
 exception database:status_dev 2027-06-30 the dev API's database: migrated by each deploy, nothing in it to recover
 exception database:status_test 2027-04-21 the test suite's database: rebuilt by every run, nothing to recover
 
-origin Tailscale pin 1.106.6
+# Its own approved step: the upgrade restarts tailscaled, this host's only DNS.
+origin pkgs.tailscale.com follow
+hold tailscale tailscale
+# Agent tooling only, and no unit runs it: the bulk takes it.
+origin deb.nodesource.com follow
 
 # exe-setup.service disabled and /exe.dev/setup 600 (CannObserv/provisioner#4); its key revoked 2026-10-21 (#54).
 exception setup-script:redelivered 2027-04-21 Tailscale auth key revoked 2026-10-21; unit disabled, file contained at 600

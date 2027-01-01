@@ -9,6 +9,7 @@ commit as ``deploy/apt/nodesource.sources``. Nothing here touches the host; the 
 checked by ``bash scripts/nodesource.sh check``.
 """
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -23,7 +24,7 @@ EXPECTED_MAJOR = 26
 FINGERPRINT = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
 
 
-def _stanzas(path: Path) -> list[dict[str, str]]:
+def stanzas(path: Path) -> list[dict[str, str]]:
     """deb822 stanzas, blank-line separated; ``#`` comment lines dropped."""
     blocks = path.read_text().split("\n\n")
     lines = ([ln for ln in b.splitlines() if ln and not ln.startswith("#")] for b in blocks)
@@ -31,7 +32,7 @@ def _stanzas(path: Path) -> list[dict[str, str]]:
 
 
 def _deb822(path: Path) -> dict[str, str]:
-    (only,) = _stanzas(path)
+    (only,) = stanzas(path)
     return only
 
 
@@ -51,7 +52,7 @@ def test_source_is_the_pinned_major_line_signed_by_its_own_keyring() -> None:
 
 
 def test_preference_pins_nodejs_to_nodesource_by_host() -> None:
-    nodejs, rest = _stanzas(APT / "nodesource.pref")
+    nodejs, rest = stanzas(APT / "nodesource.pref")
     assert nodejs["Package"] == "nodejs"
     # By host: the Release file's Origin is aptly's generic ". nodistro".
     assert nodejs["Pin"] == "origin deb.nodesource.com"
@@ -96,6 +97,31 @@ def test_docs_follow_the_major_line_and_the_installed_paths() -> None:
 def test_script_parses() -> None:
     result = subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_check_leaves_a_pending_release_to_the_patch_run(tmp_path: Path) -> None:
+    """The knob follows NodeSource (#250), so ``check`` no longer says to install by hand.
+
+    apt and dpkg-query are stubbed. The rest reads the real host, so the exit code is
+    whatever drift that host has, and only the ``pending:`` line is held here.
+    """
+    for name, body in {
+        "apt-cache": f"echo '  Candidate: {EXPECTED_MAJOR}.2.0-1nodesource1'",
+        "dpkg-query": f"echo '{EXPECTED_MAJOR}.1.0-1nodesource1'",
+    }.items():
+        stub = tmp_path / name
+        stub.write_text(f"#!/bin/sh\n{body}\n")
+        stub.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "check"],
+        capture_output=True,
+        text=True,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}"},
+    )
+    (pending,) = [ln for ln in result.stdout.splitlines() if ln.startswith("pending:")]
+    assert f"{EXPECTED_MAJOR}.1.0-1nodesource1 -> {EXPECTED_MAJOR}.2.0-1nodesource1" in pending
+    assert "patch run" in pending
+    assert "install" not in pending
 
 
 def test_bare_invocation_prints_usage_naming_both_subcommands() -> None:

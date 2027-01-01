@@ -53,7 +53,7 @@
     {
       "name": "deploy-units",
       "path": "./deploy",
-      "description": "What this VM runs: the API, sweep and drift units (live and dev), the nightly backup's, memory reservations and OOM policy, earlyoom, needrestart, the NodeSource apt files."
+      "description": "What this VM runs: the API, sweep and drift units (live and dev), the nightly backup's, memory reservations and OOM policy, earlyoom, needrestart, the NodeSource and Tailscale apt files."
     },
     {
       "name": "ci-workflow",

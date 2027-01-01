@@ -103,7 +103,7 @@ sudo bash scripts/nodesource.sh install
 
 # From Tailscale's site, apt takes Tailscale's own packages only (#250).
 sudo install -m 0644 deploy/apt/tailscale.pref /etc/apt/preferences.d/tailscale.pref
-apt-cache policy tailscale nodejs   # each candidate from its own site, at 600
+apt-cache policy tailscale | head -7   # a version at 600, its site at 100
 ```
 
 **Check before anything depends on it:**
